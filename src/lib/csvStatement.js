@@ -85,14 +85,49 @@ function isHeaderRow(fields) {
   return !fields.some(isDate) && !fields.some(isNumber);
 }
 
+function isTextField(f) {
+  return f !== '' && !isDate(f) && !isNumber(f) && !isIban(f) && !isCurrency(f);
+}
+
+// Uppercase, strip diacritics (Ł has no decomposition, so map it explicitly).
+function normalizeText(s) {
+  return (s || '')
+    .normalize('NFD').replace(/[̀-ͯ]/g, '')
+    .replace(/ł/g, 'l').replace(/Ł/g, 'L')
+    .toUpperCase().replace(/\s+/g, ' ').trim();
+}
+
+function normalizeIban(s) {
+  return (s || '').replace(/[^0-9A-Z]/gi, '').replace(/^[A-Z]{2}/i, '');
+}
+
+const OWN_TRANSFER_RE = /PRZELEW WLASNY|PRZELEW NA (RACHUNEK|KONTO) WLASN|WLASNY RACHUNEK|MIEDZY (MOIMI|WLASNYMI) RACHUNKAMI|OWN TRANSFER|TRANSFER BETWEEN (MY |OWN )?ACCOUNTS|INTERNAL TRANSFER/;
+
+// True when the counterparty looks like the account owner themself: every
+// word of the owner's name (first two words — the rest is often an address)
+// appears in the counterparty text.
+function matchesOwner(counterparty, ownerTokens) {
+  if (!ownerTokens.length || !counterparty) return false;
+  const words = new Set(normalizeText(counterparty).split(/[^A-Z0-9]+/));
+  return ownerTokens.every(tok => words.has(tok));
+}
+
 /**
  * Parse a bank CSV export into plain transaction objects:
- *   { date, booking_date, raw_description, amount, is_expense, currency }
- * Returns { currency, transactions }.
+ *   { date, booking_date, raw_description, counterparty, amount, is_expense,
+ *     currency, own_transfer_hint }
+ * Returns { currency, owner, transactions }.
+ *
+ * own_transfer_hint is a local heuristic for transfers between the user's own
+ * accounts (counterparty = account owner, counterparty IBAN = this account,
+ * or an "own transfer" title). Gemini refines it during categorisation.
  */
 export function parseBankCsv(text) {
   const rows = parseCsv(text);
   let currency = null;
+  let owner = null;
+  let ownerTokens = [];
+  const ownAccounts = new Set();
   const transactions = [];
 
   for (const fields of rows) {
@@ -101,6 +136,9 @@ export function parseBankCsv(text) {
 
     if (isSummaryRow(trimmed)) {
       currency = trimmed.find(isCurrency) || currency;
+      trimmed.filter(isIban).forEach(f => ownAccounts.add(normalizeIban(f)));
+      owner = trimmed.find(isTextField) || owner;
+      ownerTokens = normalizeText(owner).split(/[^A-Z0-9]+/).filter(w => w.length > 1).slice(0, 2);
       continue;
     }
     if (isHeaderRow(trimmed)) continue;
@@ -120,21 +158,36 @@ export function parseBankCsv(text) {
 
     const rowCurrency = trimmed.find(isCurrency) || null;
 
-    const textCols = trimmed.filter(f =>
-      f !== '' && !isDate(f) && !isNumber(f) && !isIban(f) && !isCurrency(f)
-    );
+    const textCols = trimmed.filter(isTextField);
     const raw_description = textCols.join(' | ');
     if (!raw_description) continue;
+
+    // Layout: ... <title>, <counterparty>, <counterparty IBAN>, <amount> ...
+    // The counterparty is the text field right before the IBAN when present.
+    const ibanIdx = trimmed.findIndex(isIban);
+    let counterparty = '';
+    for (let j = ibanIdx - 1; j >= 0; j--) {
+      if (isTextField(trimmed[j])) { counterparty = trimmed[j]; break; }
+    }
+    if (!counterparty && textCols.length > 1) counterparty = textCols[textCols.length - 1];
+    const counterpartyAccount = ibanIdx >= 0 ? normalizeIban(trimmed[ibanIdx]) : '';
+
+    const own_transfer_hint =
+      (counterpartyAccount && ownAccounts.has(counterpartyAccount)) ||
+      matchesOwner(counterparty, ownerTokens) ||
+      OWN_TRANSFER_RE.test(normalizeText(raw_description));
 
     transactions.push({
       date: operationDate || bookingDate,
       booking_date: bookingDate,
       raw_description,
+      counterparty,
       amount: Math.abs(amount),
       is_expense: amount < 0,
       currency: rowCurrency || currency,
+      own_transfer_hint,
     });
   }
 
-  return { currency, transactions };
+  return { currency, owner, transactions };
 }

@@ -32,6 +32,16 @@ const CATEGORY_NAMES = [
   'Uncategorized',
 ];
 
+const KIND_ENUM = ['normal', 'unusual', 'mandatory'];
+
+// Shared rules for the expense kind (see src/lib/kinds.js). The user confirms
+// the suggestion on the review screen, so when unsure we fall back to normal.
+const KIND_RULES = `- kind: classify the expense as EXACTLY one of: normal, unusual, mandatory.
+  * normal: everyday, recurring discretionary spending — groceries, eating out, coffee, delivery, fuel, public transport, taxis, hygiene, household consumables, pharmacy, streaming subscriptions, small entertainment. This is the default.
+  * unusual: irregular, infrequent purchases that are not part of the monthly routine — clothing and shoes, electronics, furniture, appliances, sport equipment, car repairs, holidays / flights / accommodation for leisure, courses, larger gifts, one-off big-ticket items.
+  * mandatory: unavoidable fixed obligations the user cannot cut — rent, building charges, utilities, internet/phone plan, insurance, taxes, fines, loan payments, bank fees, tuition, medical treatment at a doctor/dentist.
+  * When unsure, choose normal.`;
+
 const RESPONSE_SCHEMA = {
   type: 'object',
   properties: {
@@ -44,6 +54,7 @@ const RESPONSE_SCHEMA = {
     date: { type: 'string', nullable: true },
     total: { type: 'number', nullable: true },
     currency: { type: 'string', nullable: true },
+    kind: { type: 'string', enum: KIND_ENUM },
     items: {
       type: 'array',
       items: {
@@ -61,7 +72,7 @@ const RESPONSE_SCHEMA = {
       },
     },
   },
-  required: ['items', 'date_on_receipt'],
+  required: ['items', 'date_on_receipt', 'kind'],
 };
 
 function buildParsePrompt(language) {
@@ -88,6 +99,7 @@ Rules:
 - date: ONLY filled when date_on_receipt is true. Output as YYYY-MM-DDTHH:MM (ISO datetime, 24h); include time if visible, otherwise use T00:00. Always YYYY-MM-DD with year first — never swap day and month when year leads. If date_on_receipt is false, set this to null.
 - total: final amount paid after discounts
 - currency: the ISO 4217 currency code of the receipt (e.g. "PLN", "EUR", "USD", "GBP", "CZK"). Detect it from explicit codes, currency symbols (zł, €, $, £, Kč), or country/store context. If you genuinely cannot tell, return null.
+${KIND_RULES.replace('- kind: classify the expense', '- kind: classify the WHOLE receipt')} Judge by what dominates the receipt.
 
 DELIVERY APP RULE (important):
 If the receipt is from a food/grocery delivery app (Glovo, Uber Eats, Wolt, Bolt Food, DoorDash, Deliveroo, or similar), apply the following distinction:
@@ -172,6 +184,7 @@ async function mergeOcrTexts(texts, apiKey) {
 // Normalize parsed Gemini response: discard the date when date_on_receipt is false.
 function normalizeReceiptData(data) {
   if (!data.date_on_receipt) data.date = null;
+  if (!KIND_ENUM.includes(data.kind)) data.kind = 'normal';
   return data;
 }
 
@@ -307,13 +320,15 @@ const STATEMENT_RESPONSE_SCHEMA = {
           time_on_screen: { type: 'boolean' },
           amount: { type: 'number' },
           is_expense: { type: 'boolean' },
+          is_own_transfer: { type: 'boolean' },
           currency: { type: 'string', nullable: true },
           category_group: { type: 'string' },
           category: { type: 'string' },
+          kind: { type: 'string', enum: KIND_ENUM },
         },
         required: [
           'merchant', 'raw_description', 'date_on_screen', 'date', 'time_on_screen',
-          'amount', 'is_expense', 'category_group', 'category',
+          'amount', 'is_expense', 'is_own_transfer', 'category_group', 'category', 'kind',
         ],
       },
     },
@@ -344,6 +359,8 @@ Rules:
 - category_group: pick EXACTLY one from: ${groups}
 - category: pick EXACTLY one that belongs to the chosen group from: ${categories}
   Guidance: Uber/Bolt/FreeNow rides → Transport > Taxi / Rideshare. Uber Eats/Glovo/Wolt/Bolt Food/Pyszne → Dining & Takeout > Delivery. Supermarkets (Biedronka, Lidl, Żabka, Kaufland, Carrefour, Auchan, Tesco) → Groceries > Pantry & Dry Goods unless obvious otherwise. Netflix/Spotify/YouTube → Digital & Subscriptions > Entertainment Streaming. Pharmacies (Apteka) → Health & Medical > Pharmacy. Fuel stations (Orlen, BP, Shell, Circle K) → Transport > Fuel. Bank fees/commissions → Finance & Fees > Bank Fees. Unknown → Other > Uncategorized.
+- is_own_transfer: true when the row moves money between the user's OWN accounts (e.g. "Przelew własny", "Own transfer", transfer to savings / own card / own account, counterparty is the account holder). These are not spending. false otherwise.
+${KIND_RULES}
 - Pending / not-yet-booked transactions still count; include them.
 - Ignore running balance figures, account totals, and "available funds" — those are NOT transactions.`;
 }
@@ -360,9 +377,11 @@ function normalizeStatementData(data) {
       time_on_screen: Boolean(tx.date_on_screen && tx.time_on_screen),
       amount: Math.abs(Number(tx.amount) || 0),
       is_expense: tx.is_expense !== false,
+      is_own_transfer: tx.is_own_transfer === true,
       currency: tx.currency || data.currency || null,
       category_group: tx.category_group || 'Other',
       category: tx.category || 'Uncategorized',
+      kind: KIND_ENUM.includes(tx.kind) ? tx.kind : 'normal',
     })),
   };
 }
@@ -429,10 +448,12 @@ const CATEGORIZE_RESPONSE_SCHEMA = {
         properties: {
           index: { type: 'integer' },
           merchant: { type: 'string' },
+          is_own_transfer: { type: 'boolean' },
           category_group: { type: 'string' },
           category: { type: 'string' },
+          kind: { type: 'string', enum: KIND_ENUM },
         },
-        required: ['index', 'merchant', 'category_group', 'category'],
+        required: ['index', 'merchant', 'is_own_transfer', 'category_group', 'category', 'kind'],
       },
     },
   },
@@ -452,6 +473,8 @@ Rules:
 - category_group: pick EXACTLY one from: ${groups}
 - category: pick EXACTLY one that belongs to the chosen group from: ${categories}
   Guidance: Uber/Bolt/FreeNow rides → Transport > Taxi / Rideshare. Uber Eats/Glovo/Wolt/Bolt Food/Pyszne → Dining & Takeout > Delivery. Supermarkets (Biedronka, Lidl, Żabka, Kaufland, Carrefour, Auchan, Tesco) → Groceries > Pantry & Dry Goods unless obvious otherwise. Netflix/Spotify/YouTube → Digital & Subscriptions > Entertainment Streaming. Pharmacies (Apteka) → Health & Medical > Pharmacy. Fuel stations (Orlen, BP, Shell, Circle K) → Transport > Fuel. Bank fees/commissions → Finance & Fees > Bank Fees. Rent / czynsz → Housing > Rent. Incoming money (direction "in") and own-account transfers → Other > Uncategorized. Unknown → Other > Uncategorized.
+- is_own_transfer: true when the transaction moves money between the user's OWN accounts (savings, another own account or card, "przelew własny", counterparty is the account holder). The input field own_transfer_hint=true means a local check already matched the account holder's name or an own-account title — keep it true unless the description clearly shows another person or business. These are not spending.
+${KIND_RULES}
 - Return exactly one result per input index; never skip or add indices.`;
 }
 
@@ -465,8 +488,10 @@ export async function categorizeTransactions(transactions, language = 'en') {
   const enriched = transactions.map(tx => ({
     ...tx,
     merchant: tx.raw_description,
+    is_own_transfer: Boolean(tx.own_transfer_hint),
     category_group: 'Other',
     category: 'Uncategorized',
+    kind: 'normal',
   }));
 
   for (let start = 0; start < transactions.length; start += BATCH) {
@@ -477,6 +502,7 @@ export async function categorizeTransactions(transactions, language = 'en') {
       amount: tx.amount,
       direction: tx.is_expense ? 'out' : 'in',
       date: tx.date,
+      own_transfer_hint: Boolean(tx.own_transfer_hint),
     }));
     const result = await geminiCall(
       apiKey,
@@ -495,6 +521,8 @@ export async function categorizeTransactions(transactions, language = 'en') {
       target.merchant = (r.merchant || '').trim() || target.merchant;
       target.category_group = r.category_group || target.category_group;
       target.category = r.category || target.category;
+      target.is_own_transfer = target.is_own_transfer || r.is_own_transfer === true;
+      if (KIND_ENUM.includes(r.kind)) target.kind = r.kind;
     }
   }
   return enriched;

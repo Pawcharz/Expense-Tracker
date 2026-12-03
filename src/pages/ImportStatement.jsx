@@ -10,6 +10,7 @@ import { parseBankCsv } from '../lib/csvStatement';
 import { fetchCategoryData } from '../lib/categories';
 import { fetchExistingReceiptsAround, findDuplicate } from '../lib/duplicates';
 import KindSelector from '../components/KindSelector';
+import { normalizeKind } from '../lib/kinds';
 import { usePasteImage } from '../hooks/usePasteImage';
 
 function toDatetimeLocal(val) {
@@ -77,12 +78,15 @@ export default function ImportStatement() {
         amount: tx.amount ? tx.amount.toFixed(2) : '',
         currency,
         is_expense: tx.is_expense,
-        kind: 'normal',
+        is_own_transfer: Boolean(tx.is_own_transfer),
+        // Suggested by Gemini; confirmed by the user on this screen.
+        kind: normalizeKind(tx.kind),
         category_group: tx.category_group,
         category: tx.category,
         duplicate: dup,
-        // Exact duplicates and incoming money are unchecked by default.
-        selected: dup?.level !== 'exact' && tx.is_expense,
+        // Exact duplicates, incoming money and transfers between the user's
+        // own accounts are unchecked by default.
+        selected: dup?.level !== 'exact' && tx.is_expense && !tx.is_own_transfer,
       };
     });
 
@@ -389,7 +393,13 @@ export default function ImportStatement() {
               </button>
             </div>
           )}
-          {!r.is_expense && (
+          {r.is_own_transfer && (
+            <div className="import-dup-badge import-dup-income">
+              <AlertTriangle size={13} />
+              <span>{t('ownTransfer')}</span>
+            </div>
+          )}
+          {!r.is_expense && !r.is_own_transfer && (
             <div className="import-dup-badge import-dup-income">
               <AlertTriangle size={13} />
               <span>{t('incomingTransaction')}</span>

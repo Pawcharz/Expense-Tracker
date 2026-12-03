@@ -7,6 +7,7 @@ import { useCurrency } from '../hooks/useCurrency';
 import { supabase } from '../lib/supabase';
 import { fetchCategoryData } from '../lib/categories';
 import KindSelector from '../components/KindSelector';
+import { normalizeKind } from '../lib/kinds';
 
 function toDatetimeLocal(val) {
   if (!val) {
@@ -43,7 +44,8 @@ export default function Review() {
   const [currency, setCurrency] = useState(
     state?.parsedData?.currency || displayCurrency || 'PLN'
   );
-  const [kind, setKind] = useState('normal');
+  // Gemini suggests the kind; the user confirms it with the selector below.
+  const [kind, setKind] = useState(normalizeKind(state?.parsedData?.kind));
   const [items, setItems] = useState(
     (state?.parsedData?.items || []).map((item, i) => ({
       ...item,

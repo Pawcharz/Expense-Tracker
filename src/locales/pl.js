@@ -68,6 +68,7 @@ export default {
   dupExact: 'Już zapisane: {store} z dnia {date}, ta sama kwota.',
   dupNear: 'Możliwy duplikat: {store} z dnia {date}, ta sama kwota (bank może księgować z opóźnieniem).',
   incomingTransaction: 'Wpływ środków — to nie wydatek.',
+  ownTransfer: 'Przelew między Twoimi rachunkami — to nie wydatek.',
   selectedTotal: 'Suma zaznaczonych',
   saveTransactions: 'Zapisz {n} transakcji',
 

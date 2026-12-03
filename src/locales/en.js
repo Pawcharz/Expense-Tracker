@@ -68,6 +68,7 @@ export default {
   dupExact: 'Already saved: {store} on {date}, same amount.',
   dupNear: 'Possible duplicate: {store} on {date}, same amount (bank may post a day late).',
   incomingTransaction: 'Incoming money — not an expense.',
+  ownTransfer: 'Transfer between your own accounts — not an expense.',
   selectedTotal: 'Selected total',
   saveTransactions: 'Save {n} transactions',
 
