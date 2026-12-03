@@ -99,9 +99,9 @@ export default {
   kindLabel: 'Rodzaj wydatku',
   kindLabels: { normal: 'Zwykły', unusual: 'Nietypowy', mandatory: 'Obowiązkowy' },
   kindHints: {
-    normal: 'Codzienne wydatki, liczone do miesięcznych budżetów.',
+    normal: 'Codzienne wydatki i wszystko, co płacisz regularnie (czynsz, rachunki, terapia). Liczone do miesięcznych budżetów.',
     unusual: 'Nieregularny zakup (ubrania, rower, sprzęt AGD). Rozliczany z rocznego budżetu, nie z limitów miesięcznych.',
-    mandatory: 'Koszt nie do uniknięcia (loty na konferencję, podatki). Bez budżetu, w osobnej sekcji.',
+    mandatory: 'Jednorazowy koszt nie do uniknięcia (podatki, mandaty, loty na konferencję). Nie dla regularnych opłat. Bez budżetu, w osobnej sekcji.',
   },
   kindFilterAll: 'Wszystkie',
   budgetsMonthlyNormal: 'Limity miesięczne · tylko zwykłe wydatki',

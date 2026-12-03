@@ -99,9 +99,9 @@ export default {
   kindLabel: 'Expense type',
   kindLabels: { normal: 'Normal', unusual: 'Unusual', mandatory: 'Mandatory' },
   kindHints: {
-    normal: 'Day-to-day spending, counted against your monthly budgets.',
+    normal: 'Day-to-day spending and anything paid regularly (rent, bills, therapy). Counted against your monthly budgets.',
     unusual: 'Irregular purchase (clothes, bike, appliances). Tracked against a yearly budget, not monthly limits.',
-    mandatory: 'Unavoidable cost you cannot cut (conference flights, taxes). No budget, shown in its own section.',
+    mandatory: 'One-off cost you cannot avoid (taxes, fines, conference flights). Not for regular bills. No budget, shown in its own section.',
   },
   kindFilterAll: 'All',
   budgetsMonthlyNormal: 'Monthly limits · normal expenses only',

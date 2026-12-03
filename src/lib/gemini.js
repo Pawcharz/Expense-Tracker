@@ -37,9 +37,9 @@ const KIND_ENUM = ['normal', 'unusual', 'mandatory'];
 // Shared rules for the expense kind (see src/lib/kinds.js). The user confirms
 // the suggestion on the review screen, so when unsure we fall back to normal.
 const KIND_RULES = `- kind: classify the expense as EXACTLY one of: normal, unusual, mandatory.
-  * normal: everyday, recurring discretionary spending — groceries, eating out, coffee, delivery, fuel, public transport, taxis, hygiene, household consumables, pharmacy, streaming subscriptions, small entertainment. This is the default.
-  * unusual: irregular, infrequent purchases that are not part of the monthly routine — clothing and shoes, electronics, furniture, appliances, sport equipment, car repairs, holidays / flights / accommodation for leisure, courses, larger gifts, one-off big-ticket items.
-  * mandatory: unavoidable fixed obligations the user cannot cut — rent, building charges, utilities, internet/phone plan, insurance, taxes, fines, loan payments, bank fees, tuition, medical treatment at a doctor/dentist.
+  * normal: everyday spending and ANYTHING PAID REGULARLY (weekly, monthly, every term) — groceries, eating out, coffee, delivery, fuel, public transport, taxis, hygiene, household consumables, pharmacy, subscriptions, small entertainment, gym, regular therapy / psychotherapy sessions, and regular bills: rent, building / administrative charges, utilities, internet / phone plan, insurance premiums, loan instalments, account fees, tuition instalments. This is the default.
+  * unusual: irregular, infrequent purchases that are not part of the routine — clothing and shoes, electronics, furniture, appliances, sport equipment, car repairs, holidays / flights / accommodation for leisure, courses, larger gifts, one-off big-ticket items.
+  * mandatory: ONE-OFF, unavoidable costs the user could not choose to skip and that are NOT paid regularly — taxes and tax settlements, fines, official / court fees, one-off medical or dental treatment, required work travel (e.g. conference flights). Never use mandatory for a recurring payment, however unavoidable it is.
   * When unsure, choose normal.`;
 
 const RESPONSE_SCHEMA = {
