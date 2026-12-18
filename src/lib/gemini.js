@@ -238,10 +238,41 @@ export async function parseReceiptImage(chunks, language = 'en') {
   return parseReceiptText(mergedText, language, apiKey, chunks.length);
 }
 
-export async function getImageChunks(file) {
-  const mimeType = file.type || 'image/jpeg';
-  const MAX_WIDTH = 1920;
+export const CHUNK_MAX_WIDTH = 1920;
+export const CHUNK_MAX_COUNT = 6;
 
+// Pure geometry behind getImageChunks: how an image of the given size is
+// scaled and sliced into the pieces sent to Gemini. Each slice gives its
+// position in the scaled image (y, height) and in the source (srcY, srcHeight).
+export function planChunks(width, height) {
+  // Scale down if wider than CHUNK_MAX_WIDTH (reduces token count without hurting OCR quality)
+  const scale = width > CHUNK_MAX_WIDTH ? CHUNK_MAX_WIDTH / width : 1;
+  const drawW = Math.round(width * scale);
+  const drawH = Math.round(height * scale);
+
+  if (drawH <= drawW * 2.0) {
+    return { scale, drawW, drawH, slices: [{ y: 0, height: drawH, srcY: 0, srcHeight: height }] };
+  }
+
+  // Multi-chunk: split the scaled image
+  const chunkHeight = drawW * 2;
+  const overlap = Math.round(chunkHeight * 0.12);
+  const slices = [];
+  let y = 0;
+  while (y < drawH && slices.length < CHUNK_MAX_COUNT) {
+    const sectionHeight = Math.min(chunkHeight, drawH - y);
+    slices.push({
+      y,
+      height: sectionHeight,
+      srcY: Math.round(y / scale),
+      srcHeight: Math.round(sectionHeight / scale),
+    });
+    y += chunkHeight - overlap;
+  }
+  return { scale, drawW, drawH, slices };
+}
+
+export async function getImageChunks(file) {
   const img = await new Promise((resolve, reject) => {
     const el = new Image();
     const url = URL.createObjectURL(file);
@@ -250,44 +281,21 @@ export async function getImageChunks(file) {
     el.src = url;
   });
 
-  // Scale down if wider than MAX_WIDTH (reduces token count without hurting OCR quality)
-  const scale = img.width > MAX_WIDTH ? MAX_WIDTH / img.width : 1;
-  const drawW = Math.round(img.width * scale);
-  const drawH = Math.round(img.height * scale);
+  const { drawW, slices } = planChunks(img.width, img.height);
 
-  if (drawH <= drawW * 2.0) {
-    // Single chunk — resize and encode
+  return slices.map(s => {
     const canvas = document.createElement('canvas');
     canvas.width = drawW;
-    canvas.height = drawH;
-    canvas.getContext('2d').drawImage(img, 0, 0, drawW, drawH);
-    const base64 = canvas.toDataURL('image/jpeg', 0.85).split(',')[1];
-    return [{ base64, mimeType: 'image/jpeg' }];
-  }
-
-  // Multi-chunk: split the scaled image
-  const chunkHeight = drawW * 2;
-  const overlap = Math.round(chunkHeight * 0.12);
-  const chunks = [];
-  let y = 0;
-
-  while (y < drawH && chunks.length < 6) {
-    const sectionHeight = Math.min(chunkHeight, drawH - y);
-    const canvas = document.createElement('canvas');
-    canvas.width = drawW;
-    canvas.height = sectionHeight;
+    canvas.height = s.height;
     // Draw the scaled source slice onto the chunk canvas
     canvas.getContext('2d').drawImage(
       img,
-      0, Math.round(y / scale), img.width, Math.round(sectionHeight / scale),
-      0, 0, drawW, sectionHeight
+      0, s.srcY, img.width, s.srcHeight,
+      0, 0, drawW, s.height
     );
     const base64 = canvas.toDataURL('image/jpeg', 0.85).split(',')[1];
-    chunks.push({ base64, mimeType: 'image/jpeg' });
-    y += chunkHeight - overlap;
-  }
-
-  return chunks;
+    return { base64, mimeType: 'image/jpeg' };
+  });
 }
 
 export function imageFileToBase64(file) {

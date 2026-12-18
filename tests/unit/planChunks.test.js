@@ -1,0 +1,104 @@
+import { describe, it, expect } from 'vitest';
+import { planChunks, CHUNK_MAX_WIDTH, CHUNK_MAX_COUNT } from '../../src/lib/gemini.js';
+
+// Every image shape the app meets in practice. `screens` is height / width.
+const SHAPES = {
+  'phone photo, portrait 4:3': [3000, 4000],
+  'phone photo, landscape 4:3': [4000, 3000],
+  'cropped receipt photo 1:3': [1200, 3600],
+  'one phone screenshot (2.2:1)': [1080, 2400],
+  'exactly 2:1': [1000, 2000],
+  'just over 2:1': [1000, 2001],
+  'Glovo screenshot 5:1': [1080, 5400],
+  'Glovo screenshot 10:1': [1080, 10800],
+  'Glovo screenshot 12:1': [1080, 13000],
+  'Glovo screenshot 20:1': [1080, 21600],
+  'very wide 5:1': [4000, 800],
+  'very wide 10:1': [5000, 500],
+  'tiny image': [120, 90],
+  'odd sizes': [1923, 7777],
+  'hi-res long screenshot': [1440, 14400],
+};
+
+function coverage(plan) {
+  const last = plan.slices[plan.slices.length - 1];
+  return (last.y + last.height) / plan.drawH;
+}
+
+describe('planChunks: invariants that must hold for every shape', () => {
+  for (const [label, [w, h]] of Object.entries(SHAPES)) {
+    it(label, () => {
+      const plan = planChunks(w, h);
+      const { drawW, drawH, slices } = plan;
+
+      expect(drawW).toBeLessThanOrEqual(CHUNK_MAX_WIDTH);
+      expect(drawW).toBeGreaterThan(0);
+      expect(slices.length).toBeGreaterThanOrEqual(1);
+      expect(slices.length).toBeLessThanOrEqual(CHUNK_MAX_COUNT);
+      expect(slices[0].y).toBe(0);
+      expect(slices[0].srcY).toBe(0);
+
+      for (const s of slices) {
+        expect(s.height).toBeGreaterThan(0);
+        // No slice may be taller than 2:1, or Gemini sees a squashed strip.
+        expect(s.height).toBeLessThanOrEqual(drawW * 2);
+        expect(s.y + s.height).toBeLessThanOrEqual(drawH);
+        // Source rectangle stays inside the original image (±1 px rounding).
+        expect(s.srcY + s.srcHeight).toBeLessThanOrEqual(h + 1);
+      }
+
+      // Consecutive slices overlap, so no line of text falls into a gap.
+      for (let i = 1; i < slices.length; i++) {
+        const prevEnd = slices[i - 1].y + slices[i - 1].height;
+        expect(slices[i].y).toBeLessThan(prevEnd);
+      }
+    });
+  }
+});
+
+describe('planChunks: the whole receipt is covered', () => {
+  const covered = ['phone photo, portrait 4:3', 'phone photo, landscape 4:3', 'cropped receipt photo 1:3',
+    'one phone screenshot (2.2:1)', 'exactly 2:1', 'just over 2:1', 'Glovo screenshot 5:1',
+    'Glovo screenshot 10:1', 'very wide 5:1', 'very wide 10:1', 'tiny image', 'odd sizes', 'hi-res long screenshot'];
+  for (const label of covered) {
+    it(label, () => {
+      const [w, h] = SHAPES[label];
+      expect(coverage(planChunks(w, h))).toBe(1);
+    });
+  }
+
+  // KNOWN BUG on main: at most 6 slices are made, so anything taller than about
+  // 10.8 x its width loses its bottom (total, delivery fee) without warning.
+  // These are marked `fails`; when the bug is fixed they will start failing
+  // here, and should be moved into the list above.
+  it.fails('KNOWN BUG: Glovo screenshot 12:1 is fully covered', () => {
+    const [w, h] = SHAPES['Glovo screenshot 12:1'];
+    expect(coverage(planChunks(w, h))).toBe(1);
+  });
+  it.fails('KNOWN BUG: Glovo screenshot 20:1 is fully covered', () => {
+    const [w, h] = SHAPES['Glovo screenshot 20:1'];
+    expect(coverage(planChunks(w, h))).toBe(1);
+  });
+});
+
+describe('planChunks: current behaviour, pinned so changes are deliberate', () => {
+  const expected = {
+    'phone photo, portrait 4:3': { slices: 1, drawW: 1920, drawH: 2560 },
+    'phone photo, landscape 4:3': { slices: 1, drawW: 1920, drawH: 1440 },
+    'exactly 2:1': { slices: 1, drawW: 1000, drawH: 2000 },
+    'just over 2:1': { slices: 2, drawW: 1000, drawH: 2001 },
+    // A single phone screenshot is sliced, which costs 4 Gemini calls instead of 1.
+    'one phone screenshot (2.2:1)': { slices: 2, drawW: 1080, drawH: 2400 },
+    'Glovo screenshot 5:1': { slices: 3, drawW: 1080, drawH: 5400 },
+    'Glovo screenshot 10:1': { slices: 6, drawW: 1080, drawH: 10800 },
+    'very wide 10:1': { slices: 1, drawW: 1920, drawH: 192 },
+    'tiny image': { slices: 1, drawW: 120, drawH: 90 },
+  };
+  for (const [label, exp] of Object.entries(expected)) {
+    it(label, () => {
+      const [w, h] = SHAPES[label];
+      const plan = planChunks(w, h);
+      expect({ slices: plan.slices.length, drawW: plan.drawW, drawH: plan.drawH }).toEqual(exp);
+    });
+  }
+});

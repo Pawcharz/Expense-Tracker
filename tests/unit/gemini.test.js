@@ -1,0 +1,168 @@
+import { describe, it, expect, afterEach } from 'vitest';
+import { vi } from 'vitest';
+import {
+  parseReceiptImage,
+  parseBankStatementImage,
+  categorizeTransactions,
+} from '../../src/lib/gemini.js';
+import { installFakeGemini, sampleReceipt } from '../helpers/fakeGemini.js';
+
+const chunk = (tag = 'a') => ({ base64: btoa(`img-${tag}`), mimeType: 'image/jpeg' });
+
+afterEach(() => vi.unstubAllGlobals());
+
+describe('parseReceiptImage: single image', () => {
+  it('makes exactly one structured call with the image attached', async () => {
+    const g = installFakeGemini();
+    const data = await parseReceiptImage([chunk()], 'pl');
+    expect(g.calls).toHaveLength(1);
+    const [c] = g.calls;
+    expect(c.type).toBe('parse');
+    expect(c.images).toHaveLength(1);
+    expect(c.generationConfig.responseMimeType).toBe('application/json');
+    expect(c.generationConfig.thinkingConfig).toEqual({ thinkingBudget: 0 });
+    expect(c.text).toContain('OUTPUT LANGUAGE: Polish');
+    expect(c.url).toContain('key=fake-gemini-key');
+    expect(data.items).toHaveLength(2);
+    expect(data.total).toBe(12.47);
+  });
+
+  it('asks for English names when the language is en', async () => {
+    const g = installFakeGemini();
+    await parseReceiptImage([chunk()], 'en');
+    expect(g.calls[0].text).toContain('OUTPUT LANGUAGE: English');
+  });
+
+  it('drops a date Gemini made up when no date is printed', async () => {
+    installFakeGemini({ parse: () => sampleReceipt({ date_on_receipt: false, date: '2026-01-01T00:00' }) });
+    const data = await parseReceiptImage([chunk()]);
+    expect(data.date).toBeNull();
+  });
+
+  it('falls back to kind "normal" for an unknown kind', async () => {
+    installFakeGemini({ parse: () => sampleReceipt({ kind: 'weird' }) });
+    const data = await parseReceiptImage([chunk()]);
+    expect(data.kind).toBe('normal');
+  });
+
+  it('keeps a missing currency as null so Review can default it', async () => {
+    installFakeGemini({ parse: () => sampleReceipt({ currency: null }) });
+    const data = await parseReceiptImage([chunk()]);
+    expect(data.currency).toBeNull();
+  });
+
+  it('handles a receipt with no items', async () => {
+    installFakeGemini({ parse: () => sampleReceipt({ items: [], total: null }) });
+    const data = await parseReceiptImage([chunk()]);
+    expect(data.items).toEqual([]);
+  });
+});
+
+describe('parseReceiptImage: several slices (long receipt / several photos)', () => {
+  for (const n of [2, 3, 6, 12]) {
+    it(`${n} slices -> ${n} OCR calls, 1 merge, 1 parse, in that order`, async () => {
+      const g = installFakeGemini();
+      const chunks = Array.from({ length: n }, (_, i) => chunk(i));
+      await parseReceiptImage(chunks, 'pl');
+      expect(g.count('ocr')).toBe(n);
+      expect(g.count('merge')).toBe(1);
+      expect(g.count('parse')).toBe(1);
+      expect(g.calls.at(-1).type).toBe('parse');
+      expect(g.calls.at(-2).type).toBe('merge');
+      // Every OCR call carries exactly one slice image; merge and parse carry none.
+      for (const c of g.calls.filter(c => c.type === 'ocr')) expect(c.images).toHaveLength(1);
+      expect(g.calls.at(-1).images).toHaveLength(0);
+      expect(g.calls.at(-1).generationConfig.maxOutputTokens).toBe(Math.min(32768 * n, 65536));
+    });
+  }
+
+  it('merges the OCR texts top to bottom in slice order', async () => {
+    const g = installFakeGemini({ ocr: (i) => `SLICE-${i}` });
+    await parseReceiptImage([chunk(0), chunk(1), chunk(2)]);
+    const merge = g.calls.find(c => c.type === 'merge');
+    const order = ['SLICE-0', 'SLICE-1', 'SLICE-2'].map(s => merge.text.indexOf(s));
+    expect(order).toEqual([...order].sort((a, b) => a - b));
+    expect(merge.text).toContain('3 raw text extracts');
+  });
+
+  it('sends the merged text, not the raw slices, to the parser', async () => {
+    const g = installFakeGemini({ merged: () => 'THE MERGED RECEIPT' });
+    await parseReceiptImage([chunk(0), chunk(1)]);
+    expect(g.calls.at(-1).text).toContain('Receipt text:\nTHE MERGED RECEIPT');
+  });
+});
+
+describe('Gemini errors reach the user as readable messages', () => {
+  it('HTTP error with a message', async () => {
+    installFakeGemini({ failWith: { status: 429, message: 'Quota exceeded' } });
+    await expect(parseReceiptImage([chunk()])).rejects.toThrow('Quota exceeded');
+  });
+
+  it('output cut off (MAX_TOKENS) -> "too long" advice', async () => {
+    installFakeGemini({ finishReason: 'MAX_TOKENS' });
+    await expect(parseReceiptImage([chunk()])).rejects.toThrow(/too long/);
+  });
+
+  it('error in a multi-slice scan stops before parsing', async () => {
+    const g = installFakeGemini({ failWith: { status: 500, message: 'boom' } });
+    await expect(parseReceiptImage([chunk(0), chunk(1)])).rejects.toThrow('boom');
+    expect(g.count('parse')).toBe(0);
+  });
+
+  it('empty answer', async () => {
+    installFakeGemini({ ocr: () => '' });
+    await expect(parseReceiptImage([chunk(0), chunk(1)])).rejects.toThrow('Empty response');
+  });
+});
+
+describe('parseBankStatementImage (shares slicing and Gemini code with receipts)', () => {
+  const statement = {
+    currency: 'PLN',
+    transactions: [
+      { merchant: 'Żabka', raw_description: 'ZABKA Z1234', date_on_screen: true, date: '2026-12-10T12:00', time_on_screen: false, amount: -12.5, is_expense: true, is_own_transfer: false, currency: null, category_group: 'Groceries', category: 'Pantry & Dry Goods', kind: 'normal' },
+      { merchant: 'Savings', raw_description: 'Przelew własny', date_on_screen: false, date: '2026-01-01T00:00', time_on_screen: true, amount: 500, is_expense: true, is_own_transfer: true, currency: 'EUR', category_group: '', category: '', kind: 'bogus' },
+    ],
+  };
+
+  it('single screenshot -> one call, rows normalised', async () => {
+    const g = installFakeGemini({ parse: () => statement });
+    const out = await parseBankStatementImage([chunk()], 'pl');
+    expect(g.calls).toHaveLength(1);
+    expect(g.calls[0].text).toMatch(/Today's date is \d{4}-\d{2}-\d{2}/);
+    const [a, b] = out.transactions;
+    expect(a.amount).toBe(12.5);
+    expect(a.currency).toBe('PLN');
+    expect(b.date).toBeNull();
+    expect(b.time_on_screen).toBe(false);
+    expect(b.is_own_transfer).toBe(true);
+    expect(b.currency).toBe('EUR');
+    expect(b.category_group).toBe('Other');
+    expect(b.category).toBe('Uncategorized');
+    expect(b.kind).toBe('normal');
+  });
+
+  it('long screenshot -> OCR each slice, merge, parse', async () => {
+    const g = installFakeGemini({ parse: () => statement });
+    await parseBankStatementImage([chunk(0), chunk(1), chunk(2)]);
+    expect([g.count('ocr'), g.count('merge'), g.count('parse')]).toEqual([3, 1, 1]);
+  });
+});
+
+describe('categorizeTransactions (CSV import)', () => {
+  it('batches 60 at a time and maps results back by index', async () => {
+    const txs = Array.from({ length: 130 }, (_, i) => ({
+      raw_description: `TX ${i}`, amount: i, is_expense: true, date: '2026-12-01', own_transfer_hint: i === 5,
+    }));
+    const g = installFakeGemini({
+      parse: (call) => {
+        const payload = JSON.parse(call.text.split('Transactions:\n')[1]);
+        return { results: payload.map(p => ({ index: p.index, merchant: `M${p.index}`, is_own_transfer: false, category_group: 'Other', category: 'Uncategorized', kind: 'normal' })) };
+      },
+    });
+    const out = await categorizeTransactions(txs);
+    expect(g.count('parse')).toBe(3);
+    expect(out).toHaveLength(130);
+    expect(out[129].merchant).toBe('M129');
+    expect(out[5].is_own_transfer).toBe(true); // local hint is never overridden to false
+  });
+});
