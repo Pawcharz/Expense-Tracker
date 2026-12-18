@@ -127,6 +127,6 @@ it(`eval ${selected.length} real receipts`, { timeout: 60 * 60 * 1000 }, async (
     }])),
   };
   console.log(JSON.stringify(summary, null, 2));
-  await commands.writeFile(`./results/${LABEL}.json`, JSON.stringify({ summary, results }, null, 2));
+  await commands.writeFile(`./tests/eval/results/${LABEL}.json`, JSON.stringify({ summary, results }, null, 2));
   expect(results.length).toBeGreaterThan(0);
 });

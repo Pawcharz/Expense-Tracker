@@ -40,7 +40,17 @@ if (!fs.existsSync(tokenFile)) {
   console.error(`Missing ${path.relative(root, tokenFile)}. See the header of this script.`);
   process.exit(1);
 }
-const accessToken = fs.readFileSync(tokenFile, 'utf8').trim();
+// Accepts the bare access token or the whole "sb-...-auth-token" JSON; only
+// access_token is used, the refresh token is ignored.
+const rawToken = fs.readFileSync(tokenFile, 'utf8').trim();
+let accessToken = rawToken;
+if (rawToken.startsWith('{')) {
+  try { accessToken = JSON.parse(rawToken).access_token; } catch { accessToken = null; }
+}
+if (!accessToken || /\s/.test(accessToken)) {
+  console.error('Could not read an access token from the token file.');
+  process.exit(1);
+}
 
 const supabase = createClient(env.VITE_SUPABASE_URL, env.VITE_SUPABASE_ANON_KEY, {
   auth: { persistSession: false, autoRefreshToken: false, detectSessionInUrl: false },
@@ -53,13 +63,29 @@ function imageSize(buf) {
     return { w: buf.readUInt32BE(16), h: buf.readUInt32BE(20), format: 'png' };
   }
   if (buf[0] === 0xff && buf[1] === 0xd8) {
+    // Browsers apply the EXIF orientation tag, so sizes are reported as shown:
+    // orientations 5-8 swap width and height.
+    let orientation = 1;
     let i = 2;
     while (i < buf.length) {
       if (buf[i] !== 0xff) { i++; continue; }
       const marker = buf[i + 1];
       const len = buf.readUInt16BE(i + 2);
+      if (marker === 0xe1 && buf.toString('ascii', i + 4, i + 8) === 'Exif') {
+        const t = i + 10;
+        const le = buf.toString('ascii', t, t + 2) === 'II';
+        const r16 = o => (le ? buf.readUInt16LE(o) : buf.readUInt16BE(o));
+        const r32 = o => (le ? buf.readUInt32LE(o) : buf.readUInt32BE(o));
+        const ifd = t + r32(t + 4);
+        for (let k = 0; k < r16(ifd); k++) {
+          const e = ifd + 2 + k * 12;
+          if (r16(e) === 0x112) orientation = r16(e + 8);
+        }
+      }
       if (marker >= 0xc0 && marker <= 0xcf && ![0xc4, 0xc8, 0xcc].includes(marker)) {
-        return { h: buf.readUInt16BE(i + 5), w: buf.readUInt16BE(i + 7), format: 'jpeg' };
+        const h = buf.readUInt16BE(i + 5), w = buf.readUInt16BE(i + 7);
+        const swap = orientation >= 5 && orientation <= 8;
+        return { w: swap ? h : w, h: swap ? w : h, format: 'jpeg', exif_orientation: orientation };
       }
       i += 2 + len;
     }
@@ -101,6 +127,7 @@ for (const r of receipts) {
     width: size.w,
     height: size.h,
     format: size.format,
+    exif_orientation: size.exif_orientation ?? null,
     ratio: size.w && size.h ? +(size.h / size.w).toFixed(2) : null,
     truth: {
       store: r.store,
