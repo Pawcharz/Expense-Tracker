@@ -7,6 +7,7 @@ import {
 } from '../../src/lib/gemini.js';
 import { installFakeGemini, sampleReceipt } from '../helpers/fakeGemini.js';
 
+const OCR = { mode: 'ocr-merge' };
 const chunk = (tag = 'a') => ({ base64: btoa(`img-${tag}`), mimeType: 'image/jpeg' });
 
 afterEach(() => vi.unstubAllGlobals());
@@ -58,12 +59,42 @@ describe('parseReceiptImage: single image', () => {
   });
 });
 
-describe('parseReceiptImage: several slices (long receipt / several photos)', () => {
+describe('parseReceiptImage: several slices, default one-call path', () => {
+  for (const n of [2, 3, 6, 10]) {
+    it(`${n} slices -> ONE structured call with all ${n} images in order`, async () => {
+      const g = installFakeGemini();
+      const chunks = Array.from({ length: n }, (_, i) => chunk(i));
+      const data = await parseReceiptImage(chunks, 'pl');
+      expect(g.calls).toHaveLength(1);
+      const [c] = g.calls;
+      expect(c.type).toBe('parse');
+      expect(c.images.map(i => i.data)).toEqual(chunks.map(ch => ch.base64));
+      expect(c.text).toContain(`The receipt is given as ${n} images`);
+      expect(c.text).toContain('count every purchased line exactly ONCE');
+      expect(c.text).toContain('OUTPUT LANGUAGE: Polish');
+      expect(c.generationConfig.maxOutputTokens).toBe(65536);
+      expect(data.total).toBe(12.47);
+    });
+  }
+
+  it('error is reported as is', async () => {
+    installFakeGemini({ failWith: { status: 500, message: 'boom' } });
+    await expect(parseReceiptImage([chunk(0), chunk(1)])).rejects.toThrow('boom');
+  });
+
+  it('prompt tells Gemini to leave out items that were not charged', async () => {
+    const g = installFakeGemini();
+    await parseReceiptImage([chunk()]);
+    expect(g.calls[0].text).toMatch(/Leave out items that were NOT charged/);
+  });
+});
+
+describe('parseReceiptImage: several slices, older OCR -> merge -> parse path', () => {
   for (const n of [2, 3, 6, 12]) {
     it(`${n} slices -> ${n} OCR calls, 1 merge, 1 parse, in that order`, async () => {
       const g = installFakeGemini();
       const chunks = Array.from({ length: n }, (_, i) => chunk(i));
-      await parseReceiptImage(chunks, 'pl');
+      await parseReceiptImage(chunks, 'pl', OCR);
       expect(g.count('ocr')).toBe(n);
       expect(g.count('merge')).toBe(1);
       expect(g.count('parse')).toBe(1);
@@ -78,7 +109,7 @@ describe('parseReceiptImage: several slices (long receipt / several photos)', ()
 
   it('merges the OCR texts top to bottom in slice order', async () => {
     const g = installFakeGemini({ ocr: (i) => `SLICE-${i}` });
-    await parseReceiptImage([chunk(0), chunk(1), chunk(2)]);
+    await parseReceiptImage([chunk(0), chunk(1), chunk(2)], 'en', OCR);
     const merge = g.calls.find(c => c.type === 'merge');
     const order = ['SLICE-0', 'SLICE-1', 'SLICE-2'].map(s => merge.text.indexOf(s));
     expect(order).toEqual([...order].sort((a, b) => a - b));
@@ -87,7 +118,7 @@ describe('parseReceiptImage: several slices (long receipt / several photos)', ()
 
   it('sends the merged text, not the raw slices, to the parser', async () => {
     const g = installFakeGemini({ merged: () => 'THE MERGED RECEIPT' });
-    await parseReceiptImage([chunk(0), chunk(1)]);
+    await parseReceiptImage([chunk(0), chunk(1)], 'en', OCR);
     expect(g.calls.at(-1).text).toContain('Receipt text:\nTHE MERGED RECEIPT');
   });
 });
@@ -105,13 +136,13 @@ describe('Gemini errors reach the user as readable messages', () => {
 
   it('error in a multi-slice scan stops before parsing', async () => {
     const g = installFakeGemini({ failWith: { status: 500, message: 'boom' } });
-    await expect(parseReceiptImage([chunk(0), chunk(1)])).rejects.toThrow('boom');
+    await expect(parseReceiptImage([chunk(0), chunk(1)], 'en', OCR)).rejects.toThrow('boom');
     expect(g.count('parse')).toBe(0);
   });
 
   it('empty answer', async () => {
     installFakeGemini({ ocr: () => '' });
-    await expect(parseReceiptImage([chunk(0), chunk(1)])).rejects.toThrow('Empty response');
+    await expect(parseReceiptImage([chunk(0), chunk(1)], 'en', OCR)).rejects.toThrow('Empty response');
   });
 });
 

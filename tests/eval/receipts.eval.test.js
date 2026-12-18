@@ -8,7 +8,7 @@
 //   EVAL_LABEL=baseline  name of the results file in tests/eval/results/
 import { it, expect } from 'vitest';
 import { commands } from 'vitest/browser';
-import { getImageChunks, planChunks, parseReceiptImage } from '../../src/lib/gemini.js';
+import { getImageChunks, planChunks, parseReceiptImage, RECEIPT_SLICES_MODE } from '../../src/lib/gemini.js';
 
 const manifest = (await import('./data/manifest.json')).default;
 const imageUrls = import.meta.glob('./data/images/*', { query: '?url', import: 'default', eager: true });
@@ -17,6 +17,13 @@ const LIMIT = Number(import.meta.env.EVAL_LIMIT || 40);
 const LABEL = import.meta.env.EVAL_LABEL || 'run';
 const LANGUAGE = import.meta.env.EVAL_LANGUAGE || 'pl';
 const PRESCALE = import.meta.env.EVAL_PRESCALE === '1';
+// EVAL_MODE=slices|ocr-merge, EVAL_SLICE=tall, EVAL_MAX_SLICES=12, EVAL_SHAPES=long,tall
+const MODE = import.meta.env.EVAL_MODE || undefined;
+const PLAN = {
+  ...(import.meta.env.EVAL_SLICE ? { sliceHeight: import.meta.env.EVAL_SLICE } : {}),
+  ...(import.meta.env.EVAL_MAX_SLICES ? { maxSlices: Number(import.meta.env.EVAL_MAX_SLICES) } : {}),
+};
+const SHAPES = import.meta.env.EVAL_SHAPES ? import.meta.env.EVAL_SHAPES.split(',') : null;
 
 async function prescale(file) {
   const bmp = await createImageBitmap(file);
@@ -81,7 +88,7 @@ function compare(truth, got) {
   };
 }
 
-const selected = pick(manifest.filter(m => imageUrls[`./data/images/${m.image}`]), LIMIT);
+const selected = pick(manifest.filter(m => imageUrls[`./data/images/${m.image}`] && (!SHAPES || SHAPES.includes(shapeOf(m)))), LIMIT);
 const results = [];
 
 it(`eval ${selected.length} real receipts`, { timeout: 60 * 60 * 1000 }, async () => {
@@ -95,14 +102,14 @@ it(`eval ${selected.length} real receipts`, { timeout: 60 * 60 * 1000 }, async (
     const row = { id: m.id, shape: shapeOf(m), ratio: m.ratio, width: m.width, height: m.height, bytes: blob.size };
     try {
       const t0 = performance.now();
-      const chunks = await getImageChunks(file);
+      const chunks = await getImageChunks(file, PLAN);
       const t1 = performance.now();
-      const got = await parseReceiptImage(chunks, LANGUAGE);
+      const got = await parseReceiptImage(chunks, LANGUAGE, MODE ? { mode: MODE } : undefined);
       const t2 = performance.now();
       Object.assign(row, {
         slices: chunks.length,
-        gemini_calls: chunks.length === 1 ? 1 : chunks.length + 2,
-        coverage: (() => { const p = planChunks(m.width, m.height); const l = p.slices.at(-1); return +((l.y + l.height) / p.drawH).toFixed(2); })(),
+        gemini_calls: chunks.length === 1 || (MODE || RECEIPT_SLICES_MODE) === 'slices' ? 1 : chunks.length + 2,
+        coverage: (() => { const p = planChunks(m.width, m.height, PLAN); const l = p.slices.at(-1); return +((l.y + l.height) / p.drawH).toFixed(2); })(),
         prep_ms: Math.round(t1 - t0),
         gemini_ms: Math.round(t2 - t1),
         ...compare(m.truth, got),

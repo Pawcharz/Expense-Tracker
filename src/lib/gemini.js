@@ -86,6 +86,7 @@ OUTPUT LANGUAGE: ${nameLang}. The receipt may be printed in any language. All hu
 Rules:
 - Every item must appear
 - Do not invent items not on the receipt
+- Leave out items that were NOT charged: products listed as unavailable, out of stock, removed, cancelled, refunded or replaced in an order (often in their own section, struck through, or shown with a full refund). Their replacements, if charged, ARE included.
 - raw_name: original text from the receipt exactly as printed (this MAY include quantity markers like "x2", "2x", "2 szt", "0.5 kg")
 - name: human-readable name in ${nameLang} — translate from the receipt language if needed. MUST NOT contain quantity markers like "x2", "2x", "×3", "(2)", "2 szt", "2 pcs". Strip them out and put the count into the quantity field instead. e.g. raw_name "Coca-Cola x2" → name "Coca-Cola", quantity 2.
 - store: the merchant/store name translated to ${nameLang} if it is a common word or phrase (e.g. "Piekarnia Kowalski" → "Kowalski Bakery" in English). Proper nouns and brand names that have no translation should be kept as-is.
@@ -221,14 +222,43 @@ async function parseReceiptImageDirect(base64, mimeType, language, apiKey) {
   return normalizeReceiptData(JSON.parse(result));
 }
 
+// Several slices of one receipt -> structured JSON in ONE call: every slice is
+// attached as its own image, top to bottom, and Gemini is told about the overlap.
+function buildSlicesPreamble(n) {
+  return `The receipt is given as ${n} images. They are consecutive vertical sections of ONE receipt, in order from top to bottom. Neighbouring sections overlap by a few lines, so a line near the bottom of one image may appear again near the top of the next: count every purchased line exactly ONCE. Read the store and date from the first sections and the final total from the last sections.\n\n`;
+}
+
+async function parseReceiptSlices(chunks, language, apiKey) {
+  const result = await geminiCall(
+    apiKey,
+    [
+      { text: buildSlicesPreamble(chunks.length) + buildParsePrompt(language) },
+      ...chunks.map(c => ({ inline_data: { mime_type: c.mimeType, data: c.base64 } })),
+    ],
+    {
+      temperature: 0.1,
+      maxOutputTokens: 65536,
+      responseMimeType: 'application/json',
+      responseSchema: RESPONSE_SCHEMA,
+    }
+  );
+  return normalizeReceiptData(JSON.parse(result));
+}
+
+// How several slices are read: 'slices' = one call with all slices attached;
+// 'ocr-merge' = OCR each slice, merge the texts, then parse (the older path).
+export const RECEIPT_SLICES_MODE = 'slices';
+
 // Main entry point called by Scan.jsx
-export async function parseReceiptImage(chunks, language = 'en') {
+export async function parseReceiptImage(chunks, language = 'en', { mode = RECEIPT_SLICES_MODE } = {}) {
   const apiKey = import.meta.env.VITE_GEMINI_API_KEY;
 
   if (chunks.length === 1) {
     // Normal path: single image → direct parse
     return parseReceiptImageDirect(chunks[0].base64, chunks[0].mimeType, language, apiKey);
   }
+
+  if (mode === 'slices') return parseReceiptSlices(chunks, language, apiKey);
 
   // Multi-chunk path: OCR each chunk → merge → parse text
   const ocrTexts = await Promise.all(
@@ -239,7 +269,9 @@ export async function parseReceiptImage(chunks, language = 'en') {
 }
 
 export const CHUNK_MAX_WIDTH = 1920;
-export const CHUNK_MAX_COUNT = 6;
+// At most this many slices go to Gemini. A longer receipt gets taller slices
+// instead, so the end of the receipt (the total) is never dropped.
+export const CHUNK_MAX_COUNT = 10;
 // An image up to this tall (after scaling) goes to Gemini in one piece, even
 // when it is taller than 2:1. A single phone screenshot (about 1080x2400)
 // then costs one call instead of four (read 2 slices, merge, parse).
@@ -248,7 +280,7 @@ export const SINGLE_MAX_HEIGHT = 3072;
 // Pure geometry behind getImageChunks: how an image of the given size is
 // scaled and sliced into the pieces sent to Gemini. Each slice gives its
 // position in the scaled image (y, height) and in the source (srcY, srcHeight).
-export function planChunks(width, height) {
+export function planChunks(width, height, { sliceHeight: sliceOpt, maxSlices = CHUNK_MAX_COUNT } = {}) {
   // Scale down if wider than CHUNK_MAX_WIDTH (reduces token count without hurting OCR quality)
   const scale = width > CHUNK_MAX_WIDTH ? CHUNK_MAX_WIDTH / width : 1;
   const drawW = Math.round(width * scale);
@@ -259,11 +291,15 @@ export function planChunks(width, height) {
   }
 
   // Multi-chunk: split the scaled image
-  const chunkHeight = drawW * 2;
-  const overlap = Math.round(chunkHeight * 0.12);
+  const OVERLAP = 0.12;
+  let chunkHeight = sliceOpt === 'tall' ? Math.max(drawW * 2, SINGLE_MAX_HEIGHT) : drawW * 2;
+  // Too many slices needed? Make each slice taller until the whole image fits.
+  const slicesNeeded = h => (drawH <= h ? 1 : 1 + Math.ceil((drawH - h) / (h - Math.round(h * OVERLAP))));
+  while (slicesNeeded(chunkHeight) > maxSlices) chunkHeight = Math.ceil(chunkHeight * 1.05);
+  const overlap = Math.round(chunkHeight * OVERLAP);
   const slices = [];
   let y = 0;
-  while (y < drawH && slices.length < CHUNK_MAX_COUNT) {
+  while (y < drawH && slices.length < maxSlices) {
     const sectionHeight = Math.min(chunkHeight, drawH - y);
     slices.push({
       y,
@@ -271,12 +307,13 @@ export function planChunks(width, height) {
       srcY: Math.round(y / scale),
       srcHeight: Math.round(sectionHeight / scale),
     });
+    if (y + sectionHeight >= drawH) break; // reached the bottom: no leftover sliver slice
     y += chunkHeight - overlap;
   }
   return { scale, drawW, drawH, slices };
 }
 
-export async function getImageChunks(file) {
+export async function getImageChunks(file, planOptions) {
   const img = await new Promise((resolve, reject) => {
     const el = new Image();
     const url = URL.createObjectURL(file);
@@ -285,7 +322,7 @@ export async function getImageChunks(file) {
     el.src = url;
   });
 
-  const { drawW, slices } = planChunks(img.width, img.height);
+  const { drawW, slices } = planChunks(img.width, img.height, planOptions);
 
   return slices.map(s => {
     const canvas = document.createElement('canvas');

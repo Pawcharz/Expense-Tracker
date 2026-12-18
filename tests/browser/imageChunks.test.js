@@ -40,8 +40,8 @@ describe('getImageChunks on real images', () => {
     });
   }
 
-  // KNOWN BUG on main (see tests/unit/planChunks.test.js): the end is cut off.
-  it.fails('KNOWN BUG: Glovo screenshot 20:1 keeps its end (total)', async () => {
+  // Was cut off on main (at most 6 slices); slices now grow to fit.
+  it('Glovo screenshot 20:1 keeps its end (total)', async () => {
     const file = await makeImage(1080, 21600);
     const bitmaps = await checkChunks(file, 1080, 21600);
     const last = bitmaps.at(-1);

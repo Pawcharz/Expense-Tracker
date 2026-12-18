@@ -132,18 +132,19 @@ describe('Scan: one photo', () => {
 });
 
 describe('Scan: long receipts', () => {
-  for (const [label, w, h] of [['Glovo 5:1', 1080, 5400], ['Glovo 10:1', 1080, 10800]]) {
-    it(`${label} screenshot -> every slice OCR'd, merged, parsed`, async () => {
+  for (const [label, w, h] of [['Glovo 5:1', 1080, 5400], ['Glovo 10:1', 1080, 10800], ['Glovo 20:1', 1080, 21600]]) {
+    it(`${label} screenshot -> one Gemini call carrying every slice`, async () => {
       renderScan();
       await pickPhoto(await makeImage(w, h, { type: 'image/png' }));
       await clickWhenEnabled(/Use full image/);
       await reviewState();
       const n = planChunks(w, h).slices.length;
-      expect([gemini.count('ocr'), gemini.count('merge'), gemini.count('parse')]).toEqual([n, 1, 1]);
+      expect([gemini.count('ocr'), gemini.count('merge'), gemini.count('parse')]).toEqual([0, 0, 1]);
+      expect(gemini.calls[0].images).toHaveLength(n);
     });
   }
 
-  it('three photos of one receipt -> one stitched upload, all slices OCR\'d, one parse', async () => {
+  it('three photos of one receipt -> one stitched upload, one Gemini call with every slice', async () => {
     renderScan();
     const photos = [await makeImage(1200, 1600), await makeImage(1200, 1600), await makeImage(1200, 3000)];
     await pickPhoto(photos[0]);
@@ -163,7 +164,8 @@ describe('Scan: long receipts', () => {
     expect(isRed(colourAt(bmp, bmp.width / 2, 3))).toBe(true);
 
     const slices = [[1200, 1600], [1200, 1600], [1200, 3000]].reduce((s, [w, h]) => s + planChunks(w, h).slices.length, 0);
-    expect([gemini.count('ocr'), gemini.count('merge'), gemini.count('parse')]).toEqual([slices, 1, 1]);
+    expect([gemini.count('ocr'), gemini.count('merge'), gemini.count('parse')]).toEqual([0, 0, 1]);
+    expect(gemini.calls[0].images).toHaveLength(slices);
   });
 
   it('queued pages can be scanned from the strip button', async () => {
