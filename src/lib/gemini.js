@@ -298,6 +298,42 @@ export async function getImageChunks(file) {
   });
 }
 
+export const STORAGE_MAX_WIDTH = CHUNK_MAX_WIDTH;
+
+// The copy of the photo kept in storage: at most STORAGE_MAX_WIDTH wide (the
+// same detail Gemini gets), never limited in height, so long screenshots keep
+// every line. JPEGs that are already narrow enough are uploaded untouched.
+// If the browser cannot make the canvas (very large image), the original is kept.
+export async function prepareUploadFile(file) {
+  let img;
+  try {
+    img = await new Promise((resolve, reject) => {
+      const el = new Image();
+      const url = URL.createObjectURL(file);
+      el.onload = () => { URL.revokeObjectURL(url); resolve(el); };
+      el.onerror = () => { URL.revokeObjectURL(url); reject(new Error('Failed to load image')); };
+      el.src = url;
+    });
+  } catch {
+    return file;
+  }
+  const isJpeg = file.type === 'image/jpeg';
+  if (isJpeg && img.width <= STORAGE_MAX_WIDTH) return file;
+
+  const scale = img.width > STORAGE_MAX_WIDTH ? STORAGE_MAX_WIDTH / img.width : 1;
+  const canvas = document.createElement('canvas');
+  canvas.width = Math.round(img.width * scale);
+  canvas.height = Math.round(img.height * scale);
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#ffffff';            // transparent PNG areas become white, not black
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+  const blob = await new Promise(res => canvas.toBlob(res, 'image/jpeg', 0.85));
+  if (!blob || blob.size === 0 || (isJpeg && blob.size >= file.size)) return file;
+  const name = (file.name || 'receipt').replace(/\.[^.]+$/, '') + '.jpg';
+  return new File([blob], name, { type: 'image/jpeg' });
+}
+
 export function imageFileToBase64(file) {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();

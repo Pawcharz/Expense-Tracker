@@ -92,16 +92,21 @@ describe('Scan: one photo', () => {
     expect(up.path).toMatch(/^user-1\/[0-9a-f-]{36}\.jpg$/);
     expect(up.opts.contentType).toBe('image/jpeg');
     expect(state.imageUrl).toBe(`https://storage.test.invalid/receipts/${up.path}`);
+    // A 12 MP photo is stored at the width Gemini reads, not full size.
+    const bmp = await bitmapFrom(up.file);
+    expect([bmp.width, bmp.height]).toEqual([1920, 2560]);
   });
 
-  it('"Use full image" sends the original file (PNG stays PNG in storage)', async () => {
+  it('"Use full image" on a PNG screenshot stores a JPEG of the same size', async () => {
     renderScan();
     await pickPhoto(await makeImage(1080, 2400, { type: 'image/png', name: 'Screenshot_1.png' }));
     await clickWhenEnabled(/Use full image/);
     await reviewState();
     const [up] = fake.current.state.uploads;
-    expect(up.path).toMatch(/\.png$/);
-    expect(up.opts.contentType).toBe('image/png');
+    expect(up.path).toMatch(/\.jpg$/);
+    expect(up.opts.contentType).toBe('image/jpeg');
+    const bmp = await bitmapFrom(up.file);
+    expect([bmp.width, bmp.height]).toEqual([1080, 2400]);
     // A single phone screenshot is taller than 2:1, so it takes the sliced path.
     expect([gemini.count('ocr'), gemini.count('merge'), gemini.count('parse')]).toEqual([2, 1, 1]);
   });
@@ -183,7 +188,7 @@ describe('Scan: pasting a screenshot', () => {
     await screen.findByText(/^Crop receipt/);
     await clickWhenEnabled(/Use full image/);
     await reviewState();
-    expect(fake.current.state.uploads[0].path).toMatch(/\.png$/);
+    expect(fake.current.state.uploads[0].path).toMatch(/\.jpg$/);
   });
 });
 
@@ -256,7 +261,7 @@ describe('Scan: upload and Gemini run side by side', () => {
     let uploadDoneWhenGeminiStarted = null;
     const realFetch = globalThis.fetch;
     vi.stubGlobal('fetch', async (...args) => {
-      if (uploadDoneWhenGeminiStarted === null) uploadDoneWhenGeminiStarted = fake.current.state.uploads[0]?.done;
+      if (uploadDoneWhenGeminiStarted === null) uploadDoneWhenGeminiStarted = fake.current.state.uploads[0]?.done === true;
       return realFetch(...args);
     });
     renderScan();

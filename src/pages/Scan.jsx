@@ -4,7 +4,7 @@ import { Camera, Image, RefreshCw, Landmark, ClipboardPaste, X, Layers } from 'l
 import { useAuth } from '../hooks/useAuth';
 import { useLanguage } from '../hooks/useLanguage';
 import { supabase } from '../lib/supabase';
-import { parseReceiptImage, getImageChunks, stitchImages } from '../lib/gemini';
+import { parseReceiptImage, getImageChunks, stitchImages, prepareUploadFile } from '../lib/gemini';
 import ImageCropper from '../components/ImageCropper';
 import { usePasteImage } from '../hooks/usePasteImage';
 
@@ -60,27 +60,28 @@ export default function Scan() {
     setError('');
 
     try {
-      // Several photos of one receipt: stitch them for storage and let Gemini
-      // OCR each page as its own chunk (the multi-chunk path merges overlaps).
-      const file = files.length === 1 ? files[0] : await stitchImages(files);
-      const mimeType = file.type || 'image/jpeg';
-      const fileExt = file.name.split('.').pop() || 'jpg';
-      const fileName = `${user.id}/${crypto.randomUUID()}.${fileExt}`;
-
       // Upload and Gemini run side by side: the scan takes as long as the
       // slower of the two, not both added together. Review only opens once
       // both are done, so a saved receipt always points to an uploaded photo.
-      const uploadPromise = supabase.storage
-        .from('receipts')
-        .upload(fileName, file, { contentType: mimeType })
-        .then(res => { if (res.error) throw res.error; return res; });
+      // Gemini gets each page as its own slices (the multi-slice path merges
+      // overlaps); storage gets one image (several pages stitched together).
       const parsePromise = Promise.all(files.map(f => getImageChunks(f)))
         .then(chunkLists => parseReceiptImage(chunkLists.flat(), language));
+      const uploadPromise = (async () => {
+        const stored = await prepareUploadFile(files.length === 1 ? files[0] : await stitchImages(files));
+        const fileExt = stored.name.split('.').pop() || 'jpg';
+        const fileName = `${user.id}/${crypto.randomUUID()}.${fileExt}`;
+        const res = await supabase.storage
+          .from('receipts')
+          .upload(fileName, stored, { contentType: stored.type || 'image/jpeg' });
+        if (res.error) throw res.error;
+        return { file: stored, fileName };
+      })();
       // Neither failure may go unhandled while the other is still running.
       uploadPromise.catch(() => {});
       parsePromise.catch(() => {});
 
-      const [, parsedData] = await Promise.all([uploadPromise, parsePromise]);
+      const [{ file, fileName }, parsedData] = await Promise.all([uploadPromise, parsePromise]);
       const { data: { publicUrl } } = supabase.storage.from('receipts').getPublicUrl(fileName);
 
       const navState = { parsedData, imageUrl: publicUrl, imageFile: file };

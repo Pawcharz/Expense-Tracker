@@ -3,6 +3,7 @@ import { RotateCw, Check, X, Maximize2, Plus } from 'lucide-react';
 
 const HANDLE_HIT = 28;   // px radius around a corner/edge that grabs it
 const MIN_SIZE = 40;     // px, in displayed coordinates
+const CROP_MAX_WIDTH = 1920; // matches CHUNK_MAX_WIDTH in lib/gemini.js
 
 /**
  * Full-screen crop dialog. Works with mouse and touch via pointer events.
@@ -156,11 +157,16 @@ export default function ImageCropper({ file, onDone, onAddMore, onSkip, onCancel
       const sy = Math.round(crop.y / box.scale);
       const sw = Math.round(crop.w / box.scale);
       const sh = Math.round(crop.h / box.scale);
+      // Output at most CROP_MAX_WIDTH wide (the detail Gemini uses anyway);
+      // height is never limited, so long receipts keep every line. Encoding a
+      // full 12 MP crop is what made this step slow on a phone.
+      const out = sw > CROP_MAX_WIDTH ? CROP_MAX_WIDTH / sw : 1;
       const canvas = document.createElement('canvas');
-      canvas.width = sw;
-      canvas.height = sh;
-      canvas.getContext('2d').drawImage(img, sx, sy, sw, sh, 0, 0, sw, sh);
+      canvas.width = Math.round(sw * out);
+      canvas.height = Math.round(sh * out);
+      canvas.getContext('2d').drawImage(img, sx, sy, sw, sh, 0, 0, canvas.width, canvas.height);
       const blob = await new Promise(res => canvas.toBlob(res, 'image/jpeg', 0.92));
+      if (!blob) return file; // canvas too large for this device: keep the original
       const name = (file.name || 'receipt').replace(/\.[^.]+$/, '') + '.jpg';
       return new File([blob], name, { type: 'image/jpeg' });
     } finally {

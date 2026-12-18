@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { getImageChunks, planChunks, stitchImages } from '../../src/lib/gemini.js';
+import { getImageChunks, planChunks, stitchImages, prepareUploadFile } from '../../src/lib/gemini.js';
 import { makeImage, bitmapFrom, colourAt, isRed, isBlue } from '../helpers/images.js';
 
 // Real decoding and canvas work in Chromium, for every shape the app meets.
@@ -86,5 +86,46 @@ describe('stitchImages (several photos of one receipt, stored as one image)', ()
     const out = await stitchImages([await makeImage(3000, 4000), await makeImage(3000, 4000)]);
     const bmp = await bitmapFrom(out);
     expect(bmp.width).toBe(1600);
+  });
+});
+
+describe('prepareUploadFile (the copy kept in storage)', () => {
+  it('big phone photo -> 1920 px wide JPEG, same proportions', async () => {
+    const out = await prepareUploadFile(await makeImage(3000, 4000));
+    expect(out.type).toBe('image/jpeg');
+    const bmp = await bitmapFrom(out);
+    expect([bmp.width, bmp.height]).toEqual([1920, 2560]);
+  });
+
+  it('JPEG already narrow enough -> uploaded untouched (same file)', async () => {
+    const file = await makeImage(1200, 1600);
+    expect(await prepareUploadFile(file)).toBe(file);
+  });
+
+  it('long PNG screenshot -> JPEG, height never cut, start and end kept', async () => {
+    const out = await prepareUploadFile(await makeImage(1080, 10800, { type: 'image/png' }));
+    expect(out.type).toBe('image/jpeg');
+    expect(out.name).toMatch(/\.jpg$/);
+    const bmp = await bitmapFrom(out);
+    expect([bmp.width, bmp.height]).toEqual([1080, 10800]);
+    expect(isRed(colourAt(bmp, 540, 3))).toBe(true);
+    expect(isBlue(colourAt(bmp, 540, 10797))).toBe(true);
+  });
+
+  it('wide hi-res long screenshot -> scaled by width only', async () => {
+    const out = await prepareUploadFile(await makeImage(2400, 12000, { type: 'image/png' }));
+    const bmp = await bitmapFrom(out);
+    expect([bmp.width, bmp.height]).toEqual([1920, 9600]);
+  });
+
+  it('transparent PNG -> white background, not black', async () => {
+    const out = await prepareUploadFile(await makeImage(800, 600, { type: 'image/png', transparent: true }));
+    const c = colourAt(await bitmapFrom(out), 760, 300);
+    expect(c.r + c.g + c.b).toBeGreaterThan(700);
+  });
+
+  it('undecodable file -> original returned (upload still works, Gemini reports the error)', async () => {
+    const heic = new File([new Uint8Array(64)], 'IMG_1.heic', { type: 'image/heic' });
+    expect(await prepareUploadFile(heic)).toBe(heic);
   });
 });
