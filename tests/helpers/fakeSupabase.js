@@ -9,6 +9,8 @@ export function createFakeSupabase() {
     uploadError: null,
     uploadDelayMs: 0,
     results: {},
+    session: null,
+    sessionDelayMs: 0,
   };
 
   function kindOf(q) {
@@ -63,7 +65,10 @@ export function createFakeSupabase() {
       }),
     },
     auth: {
-      getSession: async () => ({ data: { session: null } }),
+      getSession: async () => {
+        if (state.sessionDelayMs) await new Promise(r => setTimeout(r, state.sessionDelayMs));
+        return { data: { session: state.session } };
+      },
       onAuthStateChange: () => ({ data: { subscription: { unsubscribe() {} } } }),
     },
   };

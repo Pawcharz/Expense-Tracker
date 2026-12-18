@@ -1,5 +1,6 @@
 import { createContext, useContext, useEffect, useState, useCallback } from 'react';
 import { supabase } from '../lib/supabase';
+import { cachedSettings, fetchUserSettings, rememberSettings } from '../lib/userSettings';
 import { useAuth } from './useAuth';
 import {
   loadRates,
@@ -14,7 +15,7 @@ const CurrencyContext = createContext(null);
 
 export function CurrencyProvider({ children }) {
   const { user } = useAuth();
-  const [displayCurrency, setDisplayCurrency] = useState('PLN');
+  const [displayCurrency, setDisplayCurrency] = useState(() => cachedSettings(user?.id)?.display_currency || 'PLN');
   const [rates, setRates] = useState(null);
 
   useEffect(() => {
@@ -26,19 +27,17 @@ export function CurrencyProvider({ children }) {
       setDisplayCurrency('PLN');
       return;
     }
-    supabase
-      .from('user_settings')
-      .select('display_currency')
-      .eq('user_id', user.id)
-      .single()
-      .then(({ data }) => {
-        if (data?.display_currency) setDisplayCurrency(data.display_currency);
-      });
+    const cached = cachedSettings(user.id);
+    if (cached?.display_currency) setDisplayCurrency(cached.display_currency);
+    fetchUserSettings(user.id).then((data) => {
+      if (data?.display_currency) setDisplayCurrency(data.display_currency);
+    });
   }, [user?.id]);
 
   const changeDisplayCurrency = useCallback(async (currency) => {
     setDisplayCurrency(currency);
     if (user) {
+      rememberSettings(user.id, { display_currency: currency });
       await supabase
         .from('user_settings')
         .upsert({ user_id: user.id, display_currency: currency });

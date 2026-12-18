@@ -14,6 +14,10 @@ export default defineConfig({
           {
             urlPattern: /^https:\/\/.*\.supabase\.co\/.*/i,
             handler: 'NetworkFirst',
+            // On a weak connection (e.g. inside a shop) fall back to the last
+            // answer after 5 s instead of hanging. Only GET requests are cached;
+            // uploads and saves always go to the network.
+            options: { networkTimeoutSeconds: 5 },
           },
         ],
       },
