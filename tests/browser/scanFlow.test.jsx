@@ -235,6 +235,8 @@ describe('Scan: failures', () => {
     await clickWhenEnabled(/Crop & scan/);
     await screen.findByText('Storage unavailable', {}, { timeout: 10000 });
     expect(screen.queryByTestId('review-state')).toBeNull();
+    // Gemini runs alongside the upload; let its call finish inside this test.
+    await waitFor(() => expect(gemini.count('parse')).toBe(1));
   });
 
   it('undecodable photo (HEIC) skipped past the crop -> readable error', async () => {
@@ -248,11 +250,9 @@ describe('Scan: failures', () => {
   });
 });
 
-describe('Scan: timing (pins today\'s order of work)', () => {
-  // Current behaviour: Gemini is only called after the upload finishes.
-  // A speed-up that overlaps them should flip this test deliberately.
-  it('Gemini starts only after the upload has finished', async () => {
-    fake.current.state.uploadDelayMs = 300;
+describe('Scan: upload and Gemini run side by side', () => {
+  it('Gemini starts while the upload is still running', async () => {
+    fake.current.state.uploadDelayMs = 1500;
     let uploadDoneWhenGeminiStarted = null;
     const realFetch = globalThis.fetch;
     vi.stubGlobal('fetch', async (...args) => {
@@ -263,6 +263,36 @@ describe('Scan: timing (pins today\'s order of work)', () => {
     await pickPhoto(await makeImage(1000, 1400));
     await clickWhenEnabled(/Crop & scan/);
     await reviewState();
-    expect(uploadDoneWhenGeminiStarted).toBe(true);
+    expect(uploadDoneWhenGeminiStarted).toBe(false);
+  });
+
+  it('Review opens only after the upload has finished, even if Gemini is faster', async () => {
+    fake.current.state.uploadDelayMs = 1500;
+    renderScan();
+    await pickPhoto(await makeImage(1000, 1400));
+    await clickWhenEnabled(/Crop & scan/);
+    await reviewState();
+    expect(fake.current.state.uploads[0].done).toBe(true);
+  });
+
+  it('upload fails while Gemini succeeds -> error shown, no Review', async () => {
+    fake.current.state.uploadError = new Error('Storage unavailable');
+    fake.current.state.uploadDelayMs = 800;
+    renderScan();
+    await pickPhoto(await makeImage(1000, 1400));
+    await clickWhenEnabled(/Crop & scan/);
+    await screen.findByText('Storage unavailable', {}, { timeout: 10000 });
+    expect(gemini.count('parse')).toBe(1);
+    expect(screen.queryByTestId('review-state')).toBeNull();
+  });
+
+  it('Gemini fails while the upload is slow -> error shown once the upload settles', async () => {
+    gemini = installFakeGemini({ failWith: { status: 503, message: 'The model is overloaded' } });
+    fake.current.state.uploadDelayMs = 800;
+    renderScan();
+    await pickPhoto(await makeImage(1000, 1400));
+    await clickWhenEnabled(/Crop & scan/);
+    await screen.findByText('The model is overloaded', {}, { timeout: 10000 });
+    expect(screen.queryByTestId('review-state')).toBeNull();
   });
 });

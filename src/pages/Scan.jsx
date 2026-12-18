@@ -67,16 +67,21 @@ export default function Scan() {
       const fileExt = file.name.split('.').pop() || 'jpg';
       const fileName = `${user.id}/${crypto.randomUUID()}.${fileExt}`;
 
-      const [uploadResult, chunkLists] = await Promise.all([
-        supabase.storage.from('receipts').upload(fileName, file, { contentType: mimeType }),
-        Promise.all(files.map(f => getImageChunks(f))),
-      ]);
-      const chunks = chunkLists.flat();
+      // Upload and Gemini run side by side: the scan takes as long as the
+      // slower of the two, not both added together. Review only opens once
+      // both are done, so a saved receipt always points to an uploaded photo.
+      const uploadPromise = supabase.storage
+        .from('receipts')
+        .upload(fileName, file, { contentType: mimeType })
+        .then(res => { if (res.error) throw res.error; return res; });
+      const parsePromise = Promise.all(files.map(f => getImageChunks(f)))
+        .then(chunkLists => parseReceiptImage(chunkLists.flat(), language));
+      // Neither failure may go unhandled while the other is still running.
+      uploadPromise.catch(() => {});
+      parsePromise.catch(() => {});
 
-      if (uploadResult.error) throw uploadResult.error;
-
+      const [, parsedData] = await Promise.all([uploadPromise, parsePromise]);
       const { data: { publicUrl } } = supabase.storage.from('receipts').getPublicUrl(fileName);
-      const parsedData = await parseReceiptImage(chunks, language);
 
       const navState = { parsedData, imageUrl: publicUrl, imageFile: file };
 
