@@ -10,7 +10,9 @@
     "test": "vitest run",
     "test:unit": "vitest run --project unit",
     "test:browser": "vitest run --project browser",
-    "test:watch": "vitest"
+    "test:watch": "vitest",
+    "eval:pull": "node tests/eval/pull-ground-truth.mjs",
+    "eval": "vitest run --config vitest.eval.config.js"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.45.0",
