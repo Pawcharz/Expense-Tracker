@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { planChunks, CHUNK_MAX_WIDTH, CHUNK_MAX_COUNT } from '../../src/lib/gemini.js';
+import { planChunks, CHUNK_MAX_WIDTH, CHUNK_MAX_COUNT, SINGLE_MAX_HEIGHT } from '../../src/lib/gemini.js';
 
 // Every image shape the app meets in practice. `screens` is height / width.
 const SHAPES = {
@@ -9,6 +9,7 @@ const SHAPES = {
   'one phone screenshot (2.2:1)': [1080, 2400],
   'exactly 2:1': [1000, 2000],
   'just over 2:1': [1000, 2001],
+  'screenshot just over 3072 px': [1080, 3100],
   'Glovo screenshot 5:1': [1080, 5400],
   'Glovo screenshot 10:1': [1080, 10800],
   'Glovo screenshot 12:1': [1080, 13000],
@@ -40,8 +41,8 @@ describe('planChunks: invariants that must hold for every shape', () => {
 
       for (const s of slices) {
         expect(s.height).toBeGreaterThan(0);
-        // No slice may be taller than 2:1, or Gemini sees a squashed strip.
-        expect(s.height).toBeLessThanOrEqual(drawW * 2);
+        // A slice is at most 2:1, or a single piece no taller than SINGLE_MAX_HEIGHT.
+        expect(s.height).toBeLessThanOrEqual(Math.max(drawW * 2, SINGLE_MAX_HEIGHT));
         expect(s.y + s.height).toBeLessThanOrEqual(drawH);
         // Source rectangle stays inside the original image (±1 px rounding).
         expect(s.srcY + s.srcHeight).toBeLessThanOrEqual(h + 1);
@@ -58,7 +59,7 @@ describe('planChunks: invariants that must hold for every shape', () => {
 
 describe('planChunks: the whole receipt is covered', () => {
   const covered = ['phone photo, portrait 4:3', 'phone photo, landscape 4:3', 'cropped receipt photo 1:3',
-    'one phone screenshot (2.2:1)', 'exactly 2:1', 'just over 2:1', 'Glovo screenshot 5:1',
+    'one phone screenshot (2.2:1)', 'exactly 2:1', 'just over 2:1', 'screenshot just over 3072 px', 'Glovo screenshot 5:1',
     'Glovo screenshot 10:1', 'very wide 5:1', 'very wide 10:1', 'tiny image', 'odd sizes', 'hi-res long screenshot'];
   for (const label of covered) {
     it(label, () => {
@@ -86,9 +87,10 @@ describe('planChunks: current behaviour, pinned so changes are deliberate', () =
     'phone photo, portrait 4:3': { slices: 1, drawW: 1920, drawH: 2560 },
     'phone photo, landscape 4:3': { slices: 1, drawW: 1920, drawH: 1440 },
     'exactly 2:1': { slices: 1, drawW: 1000, drawH: 2000 },
-    'just over 2:1': { slices: 2, drawW: 1000, drawH: 2001 },
-    // A single phone screenshot is sliced, which costs 4 Gemini calls instead of 1.
-    'one phone screenshot (2.2:1)': { slices: 2, drawW: 1080, drawH: 2400 },
+    'just over 2:1': { slices: 1, drawW: 1000, drawH: 2001 },
+    'screenshot just over 3072 px': { slices: 2, drawW: 1080, drawH: 3100 },
+    // A single phone screenshot goes in one piece: 1 Gemini call, not 4.
+    'one phone screenshot (2.2:1)': { slices: 1, drawW: 1080, drawH: 2400 },
     'Glovo screenshot 5:1': { slices: 3, drawW: 1080, drawH: 5400 },
     'Glovo screenshot 10:1': { slices: 6, drawW: 1080, drawH: 10800 },
     'very wide 10:1': { slices: 1, drawW: 1920, drawH: 192 },

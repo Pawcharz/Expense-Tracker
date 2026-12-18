@@ -107,8 +107,8 @@ describe('Scan: one photo', () => {
     expect(up.opts.contentType).toBe('image/jpeg');
     const bmp = await bitmapFrom(up.file);
     expect([bmp.width, bmp.height]).toEqual([1080, 2400]);
-    // A single phone screenshot is taller than 2:1, so it takes the sliced path.
-    expect([gemini.count('ocr'), gemini.count('merge'), gemini.count('parse')]).toEqual([2, 1, 1]);
+    // A single phone screenshot goes to Gemini in one piece.
+    expect([gemini.count('ocr'), gemini.count('merge'), gemini.count('parse')]).toEqual([0, 0, 1]);
   });
 
   it('rotate turns a landscape photo upright before it is scanned', async () => {

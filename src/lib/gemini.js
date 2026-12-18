@@ -240,6 +240,10 @@ export async function parseReceiptImage(chunks, language = 'en') {
 
 export const CHUNK_MAX_WIDTH = 1920;
 export const CHUNK_MAX_COUNT = 6;
+// An image up to this tall (after scaling) goes to Gemini in one piece, even
+// when it is taller than 2:1. A single phone screenshot (about 1080x2400)
+// then costs one call instead of four (read 2 slices, merge, parse).
+export const SINGLE_MAX_HEIGHT = 3072;
 
 // Pure geometry behind getImageChunks: how an image of the given size is
 // scaled and sliced into the pieces sent to Gemini. Each slice gives its
@@ -250,7 +254,7 @@ export function planChunks(width, height) {
   const drawW = Math.round(width * scale);
   const drawH = Math.round(height * scale);
 
-  if (drawH <= drawW * 2.0) {
+  if (drawH <= drawW * 2.0 || drawH <= SINGLE_MAX_HEIGHT) {
     return { scale, drawW, drawH, slices: [{ y: 0, height: drawH, srcY: 0, srcHeight: height }] };
   }
 
