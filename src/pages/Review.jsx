@@ -8,6 +8,7 @@ import { supabase } from '../lib/supabase';
 import { fetchCategoryData } from '../lib/categories';
 import KindSelector from '../components/KindSelector';
 import { normalizeKind } from '../lib/kinds';
+import { deletePendingScan } from '../lib/pendingScan';
 
 function toDatetimeLocal(val) {
   if (!val) {
@@ -161,6 +162,8 @@ export default function Review() {
         if (itemsError) throw itemsError;
       }
 
+      // Saved: the scan kept on the device for recovery is no longer needed.
+      await deletePendingScan(state?.pendingScanId);
       navigate('/history', { replace: true });
     } catch (err) {
       setError(err.message || t('failedToSave'));

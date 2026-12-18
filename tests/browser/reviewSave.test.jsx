@@ -123,3 +123,26 @@ describe('Review -> Save receipt', () => {
     await screen.findByTestId('scan-page');
   });
 });
+
+describe('Review -> Save clears the recovery copy', () => {
+  it('deletes the pending scan once the receipt is saved', async () => {
+    const { savePendingScan, listPendingScans } = await import('../../src/lib/pendingScan.js');
+    await savePendingScan({ id: 'job-r', userId: 'user-1', files: [], createdAt: Date.now() });
+    renderReview({ parsedData: sampleReceipt(), imageUrl: null, pendingScanId: 'job-r' });
+    await waitForCategories();
+    await userEvent.click(screen.getByRole('button', { name: /Save receipt/ }));
+    await screen.findByTestId('history-page');
+    expect(await listPendingScans('user-1')).toHaveLength(0);
+  });
+
+  it('a failed save keeps it', async () => {
+    const { savePendingScan, listPendingScans } = await import('../../src/lib/pendingScan.js');
+    await savePendingScan({ id: 'job-s', userId: 'user-1', files: [], createdAt: Date.now() });
+    fake.current.state.results['receipts.insert'] = { data: null, error: { message: 'RLS says no' } };
+    renderReview({ parsedData: sampleReceipt(), pendingScanId: 'job-s' });
+    await waitForCategories();
+    await userEvent.click(screen.getByRole('button', { name: /Save receipt/ }));
+    await screen.findByText('RLS says no');
+    expect((await listPendingScans('user-1')).map(j => j.id)).toContain('job-s');
+  });
+});

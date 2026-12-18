@@ -7,6 +7,7 @@ import { supabase } from '../lib/supabase';
 import { parseReceiptImage, getImageChunks, stitchImages, prepareUploadFile } from '../lib/gemini';
 import ImageCropper from '../components/ImageCropper';
 import { usePasteImage } from '../hooks/usePasteImage';
+import { savePendingScan, updatePendingScan, deletePendingScan, listPendingScans } from '../lib/pendingScan';
 
 export default function Scan() {
   const { user } = useAuth();
@@ -19,6 +20,29 @@ export default function Scan() {
   const [pendingNav, setPendingNav] = useState(null);  // navigate args held until user decides
   const [cropFile, setCropFile] = useState(null);      // image awaiting crop before processing
   const [pages, setPages] = useState([]);              // cropped images queued for one receipt
+  const [pending, setPending] = useState(null);        // unfinished scan from an earlier visit
+  const hiddenDuringRun = useRef(false);
+  const retryWhenVisible = useRef(null);
+
+  // An unfinished scan (page killed mid-scan, or Review left without saving)?
+  useEffect(() => {
+    if (!user) return;
+    let alive = true;
+    listPendingScans(user.id).then(list => { if (alive) setPending(list[0] || null); });
+    return () => { alive = false; };
+  }, [user?.id]);
+
+  // If the screen goes off mid-scan, the browser may cut the network requests.
+  // Remember that, and when the page is visible again, retry instead of failing.
+  useEffect(() => {
+    function onVisibility() {
+      if (document.hidden) { hiddenDuringRun.current = true; return; }
+      const job = retryWhenVisible.current;
+      if (job) { retryWhenVisible.current = null; processJob(job); }
+    }
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => document.removeEventListener('visibilitychange', onVisibility);
+  });
 
   // Every photo (camera, gallery or clipboard) goes through the crop dialog first.
   function processFile(file) {
@@ -56,8 +80,19 @@ export default function Scan() {
   async function runPipeline(files) {
     files = Array.isArray(files) ? files : [files];
     if (files.length === 0) return;
+    // Keep the photos on the device first, so a scan the phone interrupts can
+    // be continued later instead of being lost.
+    const job = { id: crypto.randomUUID(), userId: user.id, language, files, createdAt: Date.now() };
+    await savePendingScan(job);
+    return processJob(job);
+  }
+
+  async function processJob(job) {
+    const { files } = job;
+    setPending(p => (p && p.id === job.id ? null : p));
     setLoading(true);
     setError('');
+    hiddenDuringRun.current = document.hidden;
 
     try {
       // Upload and Gemini run side by side: the scan takes as long as the
@@ -65,9 +100,17 @@ export default function Scan() {
       // both are done, so a saved receipt always points to an uploaded photo.
       // Gemini gets each page as its own slices (the multi-slice path merges
       // overlaps); storage gets one image (several pages stitched together).
-      const parsePromise = Promise.all(files.map(f => getImageChunks(f)))
-        .then(chunkLists => parseReceiptImage(chunkLists.flat(), language));
-      const uploadPromise = (async () => {
+      // Steps already done before an interruption are not repeated.
+      const parsePromise = job.parsedData
+        ? Promise.resolve(job.parsedData)
+        : Promise.all(files.map(f => getImageChunks(f)))
+          .then(chunkLists => parseReceiptImage(chunkLists.flat(), job.language || language))
+          .then(async parsedData => {
+            job.parsedData = parsedData;
+            await updatePendingScan(job.id, { parsedData });
+            return parsedData;
+          });
+      const uploadPromise = job.fileName ? Promise.resolve({ file: job.storedFile, fileName: job.fileName }) : (async () => {
         const stored = await prepareUploadFile(files.length === 1 ? files[0] : await stitchImages(files));
         const fileExt = stored.name.split('.').pop() || 'jpg';
         const fileName = `${user.id}/${crypto.randomUUID()}.${fileExt}`;
@@ -75,6 +118,9 @@ export default function Scan() {
           .from('receipts')
           .upload(fileName, stored, { contentType: stored.type || 'image/jpeg' });
         if (res.error) throw res.error;
+        job.fileName = fileName;
+        job.storedFile = stored;
+        await updatePendingScan(job.id, { fileName, storedFile: stored });
         return { file: stored, fileName };
       })();
       // Neither failure may go unhandled while the other is still running.
@@ -84,7 +130,7 @@ export default function Scan() {
       const [{ file, fileName }, parsedData] = await Promise.all([uploadPromise, parsePromise]);
       const { data: { publicUrl } } = supabase.storage.from('receipts').getPublicUrl(fileName);
 
-      const navState = { parsedData, imageUrl: publicUrl, imageFile: file };
+      const navState = { parsedData, imageUrl: publicUrl, imageFile: file, pendingScanId: job.id };
 
       // Duplicate detection: same date + total already in DB
       if (parsedData.date && parsedData.total != null) {
@@ -107,6 +153,14 @@ export default function Scan() {
       navigate('/review', { state: navState });
     } catch (err) {
       console.error(err);
+      if (hiddenDuringRun.current) {
+        // Most likely cut off by the screen going off: retry once it is back.
+        if (document.hidden) retryWhenVisible.current = job;
+        else setTimeout(() => processJob(job), 0);
+        hiddenDuringRun.current = false;
+        return;
+      }
+      setPending(job);
       setError(err.message || t('failedToProcess'));
     } finally {
       setLoading(false);
@@ -166,7 +220,7 @@ export default function Scan() {
             <div className="modal-actions">
               <button
                 className="btn btn-ghost"
-                onClick={() => navigate(`/receipt/${duplicate.id}`)}
+                onClick={() => { deletePendingScan(pendingNav?.pendingScanId); navigate(`/receipt/${duplicate.id}`); }}
               >
                 {t('viewExisting')}
               </button>
@@ -177,6 +231,21 @@ export default function Scan() {
                 {t('addAnyway')}
               </button>
             </div>
+          </div>
+        </div>
+      )}
+      {pending && !loading && !cropFile && (
+        <div className="pending-scan-banner">
+          <p>
+            {t('pendingScanTitle').replace('{time}', new Date(pending.createdAt).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' }))}
+          </p>
+          <div className="pending-scan-actions">
+            <button className="btn btn-ghost" onClick={() => { deletePendingScan(pending.id); setPending(null); setError(''); }}>
+              {t('pendingScanDiscard')}
+            </button>
+            <button className="btn btn-primary" onClick={() => processJob(pending)}>
+              {t('pendingScanContinue')}
+            </button>
           </div>
         </div>
       )}
