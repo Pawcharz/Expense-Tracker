@@ -16,6 +16,19 @@ const imageUrls = import.meta.glob('./data/images/*', { query: '?url', import: '
 const LIMIT = Number(import.meta.env.EVAL_LIMIT || 40);
 const LABEL = import.meta.env.EVAL_LABEL || 'run';
 const LANGUAGE = import.meta.env.EVAL_LANGUAGE || 'pl';
+const PRESCALE = import.meta.env.EVAL_PRESCALE === '1';
+
+async function prescale(file) {
+  const bmp = await createImageBitmap(file);
+  if (bmp.width <= 1920) return file;
+  const k = 1920 / bmp.width;
+  const c = document.createElement('canvas');
+  c.width = 1920;
+  c.height = Math.round(bmp.height * k);
+  c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
+  const out = await new Promise(r => c.toBlob(r, 'image/jpeg', 0.85));
+  return new File([out], file.name, { type: 'image/jpeg' });
+}
 
 function shapeOf(m) {
   const r = m.ratio;
@@ -75,7 +88,10 @@ it(`eval ${selected.length} real receipts`, { timeout: 60 * 60 * 1000 }, async (
   for (const m of selected) {
     const url = imageUrls[`./data/images/${m.image}`];
     const blob = await (await fetch(url)).blob();
-    const file = new File([blob], m.image, { type: blob.type || 'image/jpeg' });
+    let file = new File([blob], m.image, { type: blob.type || 'image/jpeg' });
+    // EVAL_PRESCALE=1 replays the crop dialog's output (<= 1920 px wide, JPEG 0.85)
+    // so scans of big photos can be checked the way the app now produces them.
+    if (PRESCALE) file = await prescale(file);
     const row = { id: m.id, shape: shapeOf(m), ratio: m.ratio, width: m.width, height: m.height, bytes: blob.size };
     try {
       const t0 = performance.now();

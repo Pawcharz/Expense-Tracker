@@ -165,7 +165,9 @@ export default function ImageCropper({ file, onDone, onAddMore, onSkip, onCancel
       canvas.width = Math.round(sw * out);
       canvas.height = Math.round(sh * out);
       canvas.getContext('2d').drawImage(img, sx, sy, sw, sh, 0, 0, canvas.width, canvas.height);
-      const blob = await new Promise(res => canvas.toBlob(res, 'image/jpeg', 0.92));
+      // 0.85 matches the slicing step: Gemini then gets the same bytes as an
+      // uncropped photo (a 0.92 crop re-encoded at 0.85 came out ~25% larger and slower).
+      const blob = await new Promise(res => canvas.toBlob(res, 'image/jpeg', 0.85));
       if (!blob) return file; // canvas too large for this device: keep the original
       const name = (file.name || 'receipt').replace(/\.[^.]+$/, '') + '.jpg';
       return new File([blob], name, { type: 'image/jpeg' });
