@@ -1,0 +1,25 @@
+// Repeated real Gemini reads of the redrawn Glovo order. `npm run eval -- glovo`
+import { it, expect } from 'vitest';
+import { commands } from 'vitest/browser';
+import { getImageChunks, parseReceiptImage } from '../../src/lib/gemini.js';
+import { drawGlovo, GLOVO_ITEMS_SUM } from '../helpers/glovo.js';
+const RUNS = Number(import.meta.env.EVAL_RUNS || 4);
+const MODES = (import.meta.env.EVAL_MODES || 'slices').split(',');
+it('glovo order', { timeout: 600000 }, async () => {
+  const file = await drawGlovo();
+  const out = [];
+  const b64 = await new Promise(r => { const f = new FileReader(); f.onload = () => r(f.result.split(',')[1]); f.readAsDataURL(file); });
+  await commands.writeFile('./tests/eval/results/glovo.png', b64, 'base64');
+  const chunks = await getImageChunks(file);
+  for (const mode of MODES) for (let i = 0; i < RUNS; i++) {
+    const t = performance.now();
+    try {
+      const got = await parseReceiptImage(chunks, 'en', { mode });
+      const sum = got.items.reduce((s, x) => s + x.price * x.quantity - x.discount, 0);
+      out.push({ mode, slices: chunks.length, ms: Math.round(performance.now() - t), n: got.items.length, sum: +sum.toFixed(2), total: got.total, ok: Math.abs(sum - GLOVO_ITEMS_SUM) < 0.02,
+        items: got.items.map(x => `${x.quantity}x ${x.price} -${x.discount} ${x.raw_name}`) });
+    } catch (e) { out.push({ mode, error: e.message }); }
+  }
+  await commands.writeFile(`./tests/eval/results/glovo-${import.meta.env.EVAL_LABEL || 'run'}.json`, JSON.stringify(out, null, 1));
+  expect(out.length).toBeGreaterThan(0);
+});

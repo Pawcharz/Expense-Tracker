@@ -2004,3 +2004,13 @@ a {
 }
 .pending-scan-banner p { margin: 0 0 10px; font-size: 14px; }
 .pending-scan-actions { display: flex; gap: 8px; justify-content: flex-end; }
+
+/* Items do not add up to the printed total (Review page) */
+.total-mismatch {
+  margin: 8px 0 12px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid #b7791f;
+  background: rgba(183, 121, 31, 0.12);
+}
+.total-mismatch p { margin: 0 0 10px; font-size: 14px; }

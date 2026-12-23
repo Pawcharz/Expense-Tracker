@@ -197,3 +197,42 @@ describe('categorizeTransactions (CSV import)', () => {
     expect(out[5].is_own_transfer).toBe(true); // local hint is never overridden to false
   });
 });
+
+describe('items must add up to the printed total', () => {
+  const good = sampleReceipt();
+  const doubled = sampleReceipt({ items: [...good.items, good.items[1]] });
+  const answers = (...list) => { let i = 0; return { parse: () => list[Math.min(i++, list.length - 1)] }; };
+
+  it.each([[1], [5]])('%i image(s): a line counted twice triggers one second read, which wins', async (n) => {
+    const g = installFakeGemini(answers(doubled, good));
+    const data = await parseReceiptImage(Array.from({ length: n }, (_, i) => chunk(String(i))));
+    expect(data.items).toHaveLength(2);
+    expect(g.calls).toHaveLength(2);
+    expect(g.calls[1].images).toHaveLength(n);
+    expect(g.calls[1].text).toContain('SECOND READ');
+    expect(g.calls[1].text).toContain('21.45');
+  });
+
+  it('a worse second read is ignored, and there is never a third', async () => {
+    const g = installFakeGemini(answers(doubled, sampleReceipt({ items: [...doubled.items, ...doubled.items] })));
+    expect((await parseReceiptImage([chunk()])).items).toHaveLength(3);
+    expect(g.calls).toHaveLength(2);
+  });
+
+  it('a second read without a total or items cannot replace the first', async () => {
+    installFakeGemini(answers(doubled, sampleReceipt({ total: null, items: [] })));
+    expect((await parseReceiptImage([chunk()])).items).toHaveLength(3);
+  });
+
+  it('a failed second read keeps the first', async () => {
+    let i = 0;
+    installFakeGemini({ parse: () => { if (i++) throw new Error('offline'); return doubled; } });
+    expect((await parseReceiptImage([chunk()])).items).toHaveLength(3);
+  });
+
+  it.each([['a tiny difference', { total: 12.5 }], ['no total', { total: null }]])('%s costs no extra call', async (_, o) => {
+    const g = installFakeGemini({ parse: () => sampleReceipt(o) });
+    await parseReceiptImage([chunk()]);
+    expect(g.calls).toHaveLength(1);
+  });
+});

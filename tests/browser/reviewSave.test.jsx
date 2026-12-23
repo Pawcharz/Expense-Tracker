@@ -146,3 +146,23 @@ describe('Review -> Save clears the recovery copy', () => {
     expect((await listPendingScans('user-1')).map(j => j.id)).toContain('job-s');
   });
 });
+
+describe('Review: items vs the printed total', () => {
+  it.each([[15, '15.00'], [10, '10.00']])('printed %d: warns, and one tap saves the printed total', async (printed) => {
+    renderReview({ parsedData: sampleReceipt({ total: printed }) });
+    await waitForCategories();
+    await userEvent.click(screen.getByRole('button', { name: 'Match the receipt' }));
+    expect(screen.queryByRole('button', { name: 'Match the receipt' })).toBeNull();
+    expect(document.querySelector('.total-amount').textContent).toContain(printed.toFixed(2));
+  });
+
+  it('says nothing when they agree or no total was read', async () => {
+    renderReview({ parsedData: sampleReceipt() });
+    await waitForCategories();
+    expect(screen.queryByRole('button', { name: 'Match the receipt' })).toBeNull();
+    cleanup();
+    renderReview({ parsedData: sampleReceipt({ total: null }) });
+    await waitForCategories();
+    expect(screen.queryByRole('button', { name: 'Match the receipt' })).toBeNull();
+  });
+});

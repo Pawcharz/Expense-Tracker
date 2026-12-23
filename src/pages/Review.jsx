@@ -99,6 +99,10 @@ export default function Review() {
     0
   );
 
+  // The total printed on the receipt, to warn when the items do not add up to it.
+  const printedTotal = Number(state.parsedData?.total) || 0;
+  const gap = printedTotal > 0 ? Math.round((total - printedTotal) * 100) / 100 : 0;
+
   const showConversion = currency !== displayCurrency;
   const convertedTotal = showConversion ? toDisplay(total, currency) : null;
 
@@ -115,6 +119,15 @@ export default function Review() {
     setItems(prev => [...prev, {
       _id: newId, name: '', price: '', discount: 0, quantity: 1,
       category_group: 'Other', category: 'Uncategorized', raw_name: '',
+    }]);
+  }
+
+  // One extra line for the difference, so the saved total equals the printed one.
+  function addAdjustment() {
+    setItems(prev => [...prev, {
+      _id: Date.now(), name: t('adjustmentItem'), raw_name: '', quantity: 1,
+      price: gap < 0 ? -gap : 0, discount: gap > 0 ? gap : 0,
+      category_group: 'Other', category: 'Uncategorized',
     }]);
   }
 
@@ -354,6 +367,17 @@ export default function Review() {
       {showConversion && convertedTotal != null && (
         <div className="total-converted text-muted" style={{ fontFamily: 'var(--font-mono)' }}>
           ≈ {format(convertedTotal, displayCurrency)}
+        </div>
+      )}
+
+      {gap !== 0 && (
+        <div className="total-mismatch" role="status">
+          <p>
+            {t('totalMismatch')
+              .replace('{printed}', `${printedTotal.toFixed(2)} ${currency}`)
+              .replace('{gap}', `${gap > 0 ? '+' : '−'}${Math.abs(gap).toFixed(2)}`)}
+          </p>
+          <button className="btn btn-ghost" onClick={addAdjustment}>{t('useReceiptTotal')}</button>
         </div>
       )}
 

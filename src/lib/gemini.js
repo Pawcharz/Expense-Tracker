@@ -87,6 +87,10 @@ Rules:
 - Every item must appear
 - Do not invent items not on the receipt
 - Leave out items that were NOT charged: products listed as unavailable, out of stock, removed, cancelled, refunded or replaced in an order (often in their own section, struck through, or shown with a full refund). Their replacements, if charged, ARE included.
+- CROSSED-OUT PRICES: a price with a line through it is the OLD price and was not paid. For a product, price is the old price and discount the difference. For a delivery, service or other fee, use ONLY the amount that is not crossed out: "Services ~~3.99~~ 0.41" is one item with price 0.41 and discount 0. If the only amount of a fee is crossed out (e.g. free delivery with a PRIME or subscription badge), the fee was waived: leave it out.
+- Every fee that WAS charged (delivery, service, small order, bag), however small, is an item.
+- When an order lists a line as quantity, name and one amount ("3x Ham 100 g ... 21.87"), that amount is for the WHOLE line: price is the amount divided by the quantity (7.29).
+- Summary rows (products, promotions, subtotal, total) are not items. A promotions row that only sums up discounts already shown on products is not a separate discount.
 - raw_name: original text from the receipt exactly as printed (this MAY include quantity markers like "x2", "2x", "2 szt", "0.5 kg")
 - name: human-readable name in ${nameLang} — translate from the receipt language if needed. MUST NOT contain quantity markers like "x2", "2x", "×3", "(2)", "2 szt", "2 pcs". Strip them out and put the count into the quantity field instead. e.g. raw_name "Coca-Cola x2" → name "Coca-Cola", quantity 2.
 - store: the merchant/store name translated to ${nameLang} if it is a common word or phrase (e.g. "Piekarnia Kowalski" → "Kowalski Bakery" in English). Proper nouns and brand names that have no translation should be kept as-is.
@@ -205,11 +209,11 @@ async function parseReceiptText(text, language, apiKey, numChunks = 1) {
 }
 
 // Single-image path: image → structured JSON directly (most efficient for normal receipts)
-async function parseReceiptImageDirect(base64, mimeType, language, apiKey) {
+async function parseReceiptImageDirect(base64, mimeType, language, apiKey, note = '') {
   const result = await geminiCall(
     apiKey,
     [
-      { text: buildParsePrompt(language) },
+      { text: buildParsePrompt(language) + note },
       { inline_data: { mime_type: mimeType, data: base64 } },
     ],
     {
@@ -228,11 +232,11 @@ function buildSlicesPreamble(n) {
   return `The receipt is given as ${n} images. They are consecutive vertical sections of ONE receipt, in order from top to bottom. Neighbouring sections overlap by a few lines, so a line near the bottom of one image may appear again near the top of the next: count every purchased line exactly ONCE. Read the store and date from the first sections and the final total from the last sections.\n\n`;
 }
 
-async function parseReceiptSlices(chunks, language, apiKey) {
+async function parseReceiptSlices(chunks, language, apiKey, note = '') {
   const result = await geminiCall(
     apiKey,
     [
-      { text: buildSlicesPreamble(chunks.length) + buildParsePrompt(language) },
+      { text: buildSlicesPreamble(chunks.length) + buildParsePrompt(language) + note },
       ...chunks.map(c => ({ inline_data: { mime_type: c.mimeType, data: c.base64 } })),
     ],
     {
@@ -245,6 +249,50 @@ async function parseReceiptSlices(chunks, language, apiKey) {
   return normalizeReceiptData(JSON.parse(result));
 }
 
+// What the items add up to, computed the same way as on the Review page.
+export function itemsSum(items) {
+  return (items || []).reduce(
+    (sum, i) => sum + (Number(i.price) || 0) * (Number(i.quantity) || 1) - (Number(i.discount) || 0), 0
+  );
+}
+
+// Difference between the items and the printed total; null when none was read.
+export function totalGap(data) {
+  if (!(data?.total > 0)) return null;
+  return Math.round((itemsSum(data.items) - data.total) * 100) / 100;
+}
+
+// Smaller gaps (roundings, receipts that do not add up themselves) are not
+// worth a second read; Review still shows them.
+function needsSecondRead(data) {
+  const gap = totalGap(data);
+  return gap !== null && Math.abs(gap) > Math.max(0.05, data.total * 0.005);
+}
+
+function buildRecheckNote(data) {
+  const lines = data.items.map(i => `${i.quantity} x ${i.price} - ${i.discount} | ${i.raw_name}`).join('\n');
+  return `
+
+SECOND READ: a first read of this receipt gave the items below. They add up to ${itemsSum(data.items).toFixed(2)}, but the total read was ${data.total}. Read the receipt again from the images and correct the mistakes. Typical ones: a line counted twice where two images overlap, a missed line, a crossed-out price or waived fee counted as paid, a wrong quantity, a line amount used as the unit price, a wrong total. Return the full receipt. Report only what is printed: NEVER add, remove or change an item just to make the sum match.
+First read:
+${lines}`;
+}
+
+// The items must add up to the printed total. If they clearly do not, read the
+// images once more and keep the read that fits the total better.
+async function readChecked(read) {
+  const first = await read('');
+  if (!needsSecondRead(first)) return first;
+  try {
+    const second = await read(buildRecheckNote(first));
+    const gap = totalGap(second);
+    if (second.items?.length && gap !== null && Math.abs(gap) < Math.abs(totalGap(first))) return second;
+  } catch (e) {
+    console.warn('second read failed, keeping the first:', e);
+  }
+  return first;
+}
+
 // How several slices are read: 'slices' = one call with all slices attached;
 // 'ocr-merge' = OCR each slice, merge the texts, then parse (the older path).
 export const RECEIPT_SLICES_MODE = 'slices';
@@ -255,10 +303,10 @@ export async function parseReceiptImage(chunks, language = 'en', { mode = RECEIP
 
   if (chunks.length === 1) {
     // Normal path: single image → direct parse
-    return parseReceiptImageDirect(chunks[0].base64, chunks[0].mimeType, language, apiKey);
+    return readChecked(note => parseReceiptImageDirect(chunks[0].base64, chunks[0].mimeType, language, apiKey, note));
   }
 
-  if (mode === 'slices') return parseReceiptSlices(chunks, language, apiKey);
+  if (mode === 'slices') return readChecked(note => parseReceiptSlices(chunks, language, apiKey, note));
 
   // Multi-chunk path: OCR each chunk → merge → parse text
   const ocrTexts = await Promise.all(
