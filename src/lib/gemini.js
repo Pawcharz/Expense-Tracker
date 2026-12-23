@@ -71,8 +71,26 @@ const RESPONSE_SCHEMA = {
         required: ['name', 'raw_name', 'price', 'discount', 'quantity', 'category_group', 'category'],
       },
     },
+    // Order fees get their own list with BOTH amounts. Asking for the crossed-out
+    // and the paid amount side by side makes Gemini look for the line through a
+    // price, which it can miss when it only has one price field to fill.
+    fees: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: {
+          name: { type: 'string' },
+          raw_name: { type: 'string' },
+          crossed_out_amount: { type: 'number' },
+          paid_amount: { type: 'number' },
+          category_group: { type: 'string' },
+          category: { type: 'string' },
+        },
+        required: ['name', 'raw_name', 'crossed_out_amount', 'paid_amount', 'category_group', 'category'],
+      },
+    },
   },
-  required: ['items', 'date_on_receipt', 'kind'],
+  required: ['items', 'fees', 'date_on_receipt', 'kind'],
 };
 
 function buildParsePrompt(language) {
@@ -87,8 +105,8 @@ Rules:
 - Every item must appear
 - Do not invent items not on the receipt
 - Leave out items that were NOT charged: products listed as unavailable, out of stock, removed, cancelled, refunded or replaced in an order (often in their own section, struck through, or shown with a full refund). Their replacements, if charged, ARE included.
-- CROSSED-OUT PRICES: a price with a line through it is the OLD price and was not paid. For a product, price is the old price and discount the difference. For a delivery, service or other fee, use ONLY the amount that is not crossed out: "Services ~~3.99~~ 0.41" is one item with price 0.41 and discount 0. If the only amount of a fee is crossed out (e.g. free delivery with a PRIME or subscription badge), the fee was waived: leave it out.
-- Every fee that WAS charged (delivery, service, small order, bag), however small, is an item.
+- CROSSED-OUT PRICES: a price with a line through it is the OLD price and was not paid. For a product, price is the old price and discount the difference.
+- fees: delivery, service, small-order and similar charges of an order, listed near the total. Put them ONLY here, never in items. Look closely at each amount for a line through it. crossed_out_amount: the amount with a line through it (0 if none). paid_amount: the amount without a line. If the ONLY amount is crossed out, the fee was free (e.g. next to a PRIME badge): paid_amount is 0. Examples: "Delivery ~~5.99~~" → crossed_out_amount 5.99, paid_amount 0. "Services ~~3.99~~ 0.41" → 3.99 and 0.41. "Delivery 7.99" → 0 and 7.99. Use an empty list when there are no such charges.
 - When an order lists a line as quantity, name and one amount ("3x Ham 100 g ... 21.87"), that amount is for the WHOLE line: price is the amount divided by the quantity (7.29).
 - Summary rows (products, promotions, subtotal, total) are not items. A promotions row that only sums up discounts already shown on products is not a separate discount.
 - raw_name: original text from the receipt exactly as printed (this MAY include quantity markers like "x2", "2x", "2 szt", "0.5 kg")
@@ -190,7 +208,25 @@ async function mergeOcrTexts(texts, apiKey) {
 function normalizeReceiptData(data) {
   if (!data.date_on_receipt) data.date = null;
   if (!KIND_ENUM.includes(data.kind)) data.kind = 'normal';
-  return data;
+  return feesToItems(data);
+}
+
+// Fees become normal lines: a crossed-out amount is the price and the part not
+// paid is the discount, so free delivery shows as 5.99 with a 5.99 discount.
+function feesToItems({ fees, ...data }) {
+  const lines = (fees || []).map(f => {
+    const paid = Math.max(0, Number(f.paid_amount) || 0);
+    const price = Math.max(paid, Number(f.crossed_out_amount) || 0);
+    return {
+      name: f.name, raw_name: f.raw_name, price, quantity: 1,
+      discount: Math.round((price - paid) * 100) / 100,
+      category_group: f.category_group, category: f.category,
+    };
+  }).filter(l => l.price > 0);
+  if (!lines.length) return data;
+  // the same fee listed among the items as well must not count twice
+  const same = (i, l) => isFee(i) && [l.price, l.price - l.discount].some(v => Math.abs(i.price - v) < 0.005);
+  return { ...data, items: [...(data.items || []).filter(i => !lines.some(l => same(i, l))), ...lines] };
 }
 
 // Stage 3: Parse merged text → structured JSON
@@ -274,18 +310,18 @@ const FEE_NAME = /\b(delivery|services?|fee)\b|dostaw|usług|serwis|opłat/i;
 const isFee = i => FEE_NAME.test(`${i.name} ${i.raw_name}`);
 const lineSum = i => itemsSum([i]);
 
-// Gemini sometimes charges a fee whose only price is crossed out (free delivery
-// with Glovo PRIME). The total gives it away: when the items come out too high
-// and leaving fees out explains it, those fees were waived.
-export function dropWaivedFees(data) {
-  // a fee of 0 is a waived fee that was read correctly: not worth a line
-  const cleaned = { ...data, items: (data.items || []).filter(i => !(isFee(i) && lineSum(i) === 0)) };
-  if (!needsSecondRead(cleaned) || totalGap(cleaned) < 0) return cleaned;
-  const fees = cleaned.items.filter(isFee).slice(0, 4);
-  let best = cleaned;
+// Backup for a crossed-out fee that was still read as paid: when the items come
+// out too high and free fees explain it, those fees get a full discount.
+export function discountWaivedFees(data) {
+  if (!needsSecondRead(data) || totalGap(data) < 0) return data;
+  const fees = data.items.filter(i => isFee(i) && lineSum(i) > 0).slice(0, 4);
+  let best = data;
   for (let mask = 1; mask < 1 << fees.length; mask++) {
-    const dropped = fees.filter((_, n) => mask & (1 << n));
-    const option = { ...cleaned, items: cleaned.items.filter(i => !dropped.includes(i)) };
+    const free = fees.filter((_, n) => mask & (1 << n));
+    const option = {
+      ...data,
+      items: data.items.map(i => free.includes(i) ? { ...i, discount: Math.round(i.price * (i.quantity || 1) * 100) / 100 } : i),
+    };
     if (!needsSecondRead(option) && Math.abs(totalGap(option)) < Math.abs(totalGap(best))) best = option;
   }
   return best;
@@ -303,7 +339,7 @@ ${lines}`;
 // The items must add up to the printed total. If they clearly do not, read the
 // images once more and keep the read that fits the total better.
 async function readChecked(read) {
-  return dropWaivedFees(await readTwiceIfOff(read));
+  return discountWaivedFees(await readTwiceIfOff(read));
 }
 
 async function readTwiceIfOff(read) {

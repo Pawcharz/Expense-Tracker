@@ -237,34 +237,48 @@ describe('items must add up to the printed total', () => {
   });
 });
 
-describe('waived delivery fees', () => {
+describe('order fees', () => {
   const item = (name, price, quantity = 1) => ({ name, raw_name: name, price, quantity, discount: 0, category_group: 'Groceries', category: 'Snacks & Sweets' });
+  const fee = (name, crossed_out_amount, paid_amount) => ({ name, raw_name: name, crossed_out_amount, paid_amount, category_group: 'Finance & Fees', category: 'Transaction Fees' });
   const products = [item('Szynka', 7.29, 3), item('Reszta', 205.41)]; // 227.28
-  const read = async (items, total = 227.69) => {
-    const g = installFakeGemini({ parse: () => sampleReceipt({ items, total }) });
-    return { names: (await parseReceiptImage([chunk('1'), chunk('2')])).items.map(i => i.name), calls: g.calls.length };
+  const read = async (over) => {
+    const g = installFakeGemini({ parse: () => sampleReceipt({ items: products, total: 227.69, ...over }) });
+    const data = await parseReceiptImage([chunk('1'), chunk('2')]);
+    return { data, calls: g.calls.length, lines: data.items.slice(2).map(i => [i.name, i.price, i.discount]) };
   };
 
-  it('the real Glovo case: crossed-out delivery charged in both reads is dropped, services kept', async () => {
-    const r = await read([...products, item('Delivery', 5.99), item('Services', 0.67)]);
-    expect(r).toEqual({ names: ['Szynka', 'Reszta', 'Services'], calls: 2 });
+  it('the real Glovo order: free delivery is 5.99 with a 5.99 discount, in one read', async () => {
+    const r = await read({ fees: [fee('Delivery', 5.99, 0), fee('Services', 3.99, 0.67)] });
+    expect(r.lines).toEqual([['Delivery', 5.99, 5.99], ['Services', 3.99, 3.32]]);
+    expect(r.calls).toBe(1);
+    expect(r.data.fees).toBeUndefined();
   });
-  it('several waived fees', async () => {
-    expect((await read([...products, item('Dostawa', 5.99), item('Opłata serwisowa', 3.99)], 227.28)).names).toEqual(['Szynka', 'Reszta']);
+  it('a fee that was paid in full has no discount', async () => {
+    expect((await read({ fees: [fee('Delivery', 0, 7.99)], total: 235.27 })).lines).toEqual([['Delivery', 7.99, 0]]);
   });
-  it('a fee that was really paid stays', async () => {
-    expect(await read([...products, item('Delivery', 5.99)], 233.27)).toEqual({ names: ['Szynka', 'Reszta', 'Delivery'], calls: 1 });
+  it('a fee of 0 gets no line, and a missing list is fine', async () => {
+    expect((await read({ fees: [fee('Delivery', 0, 0)] })).lines).toEqual([]);
+    expect((await read({})).lines).toEqual([]);
   });
-  it('a gap the fee does not explain is left for Review to show', async () => {
-    expect((await read([...products, products[0], item('Delivery', 5.99)], 233.27)).names).toContain('Delivery');
+  it('a fee listed in items as well counts once', async () => {
+    const r = await read({ items: [...products, item('Delivery', 5.99)], fees: [fee('Delivery', 5.99, 0)] });
+    expect(r.lines).toEqual([['Delivery', 5.99, 5.99]]);
   });
-  it('products are never dropped, even when one matches the gap', async () => {
-    expect((await read([...products, item('Pizza', 5.99)], 227.28)).names).toContain('Pizza');
-  });
-  it('no printed total: nothing is dropped', async () => {
-    expect((await read([...products, item('Delivery', 5.99)], null)).names).toContain('Delivery');
-  });
-  it('a 0.00 fee gets no line', async () => {
-    expect((await read([...products, item('Delivery', 0)], 227.28)).names).toEqual(['Szynka', 'Reszta']);
+
+  describe('backup: a crossed-out fee read as paid', () => {
+    it('gets a full discount when the total shows it was free', async () => {
+      const r = await read({ fees: [fee('Delivery', 0, 5.99), fee('Services', 3.99, 0.67)] });
+      expect(r.lines).toEqual([['Delivery', 5.99, 5.99], ['Services', 3.99, 3.32]]);
+    });
+    it('also for several fees', async () => {
+      const r = await read({ fees: [fee('Dostawa', 0, 5.99), fee('Opłata serwisowa', 0, 3.99)], total: 227.28 });
+      expect(r.lines).toEqual([['Dostawa', 5.99, 5.99], ['Opłata serwisowa', 3.99, 3.99]]);
+    });
+    it('leaves a gap the fee does not explain, products, and receipts without a total', async () => {
+      const gap = await read({ items: [...products, products[0]], fees: [fee('Delivery', 0, 5.99)], total: 233.27 });
+      expect(gap.lines.at(-1)).toEqual(['Delivery', 5.99, 0]);
+      expect((await read({ items: [...products, item('Pizza', 5.99)], total: 227.28 })).lines).toEqual([['Pizza', 5.99, 0]]);
+      expect((await read({ fees: [fee('Delivery', 0, 5.99)], total: null })).lines).toEqual([['Delivery', 5.99, 0]]);
+    });
   });
 });

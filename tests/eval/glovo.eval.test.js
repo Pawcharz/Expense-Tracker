@@ -14,6 +14,17 @@ it('glovo order', { timeout: 600000 }, async () => {
   const out = [];
   const b64 = await new Promise(r => { const f = new FileReader(); f.onload = () => r(f.result.split(',')[1]); f.readAsDataURL(file); });
   await commands.writeFile('./tests/eval/results/glovo.jpg', b64, 'base64');
+  // Gemini's raw fee answers, before the app's own checks, and any second reads
+  const raw = [];
+  const realFetch = window.fetch.bind(window);
+  window.fetch = async (url, init) => {
+    const res = await realFetch(url, init);
+    if (String(url).includes('generativelanguage')) {
+      const text = (await res.clone().json()).candidates?.[0]?.content?.parts?.[0]?.text;
+      try { raw.push({ second: init.body.includes('SECOND READ'), fees: JSON.parse(text).fees }); } catch { /* not JSON */ }
+    }
+    return res;
+  };
   const chunks = await getImageChunks(file);
   await Promise.all(MODES.flatMap(mode => Array.from({ length: RUNS }, async () => {
     const t = performance.now();
@@ -25,5 +36,6 @@ it('glovo order', { timeout: 600000 }, async () => {
     } catch (e) { out.push({ mode, error: e.message }); }
   })));
   await commands.writeFile(`./tests/eval/results/glovo-${import.meta.env.EVAL_LABEL || 'run'}.json`, JSON.stringify(out, null, 1));
+  await commands.writeFile(`./tests/eval/results/glovo-${import.meta.env.EVAL_LABEL || 'run'}-raw.json`, JSON.stringify(raw));
   expect(out.length).toBeGreaterThan(0);
 });
