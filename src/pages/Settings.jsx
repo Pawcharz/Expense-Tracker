@@ -2,6 +2,7 @@ import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../hooks/useAuth';
 import { useLanguage } from '../hooks/useLanguage';
 import { useCurrency } from '../hooks/useCurrency';
+import { APP_VERSION } from '../lib/appUpdate';
 
 export default function Settings() {
   const { user, signOut } = useAuth();
@@ -73,6 +74,10 @@ export default function Settings() {
           {t('displayCurrencyHint')}
         </p>
       </div>
+
+      <p className="text-muted" style={{ fontSize: 12, textAlign: 'center' }}>
+        {t('appVersion')} {APP_VERSION}
+      </p>
     </div>
   );
 }

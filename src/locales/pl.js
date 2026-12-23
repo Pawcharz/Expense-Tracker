@@ -89,6 +89,7 @@ export default {
   priceShort: 'Cena jedn.',
   discShort: 'Rabat',
   addItem: 'Dodaj pozycję',
+  appVersion: 'Wersja aplikacji',
   totalLabel: 'Suma',
   totalMismatch: 'Na paragonie jest {printed}. Suma pozycji różni się o {gap}. Sprawdź je albo dodaj różnicę jako jedną pozycję.',
   useReceiptTotal: 'Dopasuj do paragonu',

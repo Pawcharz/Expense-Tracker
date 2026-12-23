@@ -8,6 +8,7 @@ import '../../src/index.css';
 import { createFakeSupabase } from '../helpers/fakeSupabase.js';
 import { installFakeGemini, sampleReceipt } from '../helpers/fakeGemini.js';
 import { makeImage } from '../helpers/images.js';
+import { APP_VERSION } from '../../src/lib/appUpdate.js';
 import { savePendingScan, listPendingScans } from '../../src/lib/pendingScan.js';
 
 const fake = vi.hoisted(() => ({ current: null }));
@@ -101,7 +102,7 @@ describe('pending scans', () => {
     const file = await makeImage(1000, 1400);
     await savePendingScan({
       id: 'job-2', userId: 'user-1', language: 'en', files: [file], createdAt: Date.now(),
-      parsedData: sampleReceipt({ total: 99.99 }), fileName: 'user-1/old.jpg', storedFile: file,
+      parsedData: sampleReceipt({ total: 99.99 }), parsedBy: APP_VERSION, fileName: 'user-1/old.jpg', storedFile: file,
     });
     renderScan();
     await userEvent.click(await screen.findByRole('button', { name: 'Continue' }));
@@ -109,6 +110,19 @@ describe('pending scans', () => {
     expect(state.parsedData.total).toBe(99.99);
     expect(state.imageUrl).toBe('https://storage.test.invalid/receipts/user-1/old.jpg');
     expect(gemini.calls).toHaveLength(0);
+    expect(fake.current.state.uploads).toHaveLength(0);
+  });
+
+  it('an answer from an older app version is read again, without a second upload', async () => {
+    const file = await makeImage(1000, 1400);
+    await savePendingScan({
+      id: 'job-old', userId: 'user-1', language: 'en', files: [file], createdAt: Date.now(),
+      parsedData: sampleReceipt({ total: 99.99 }), parsedBy: 'older', fileName: 'user-1/old.jpg', storedFile: file,
+    });
+    renderScan();
+    await userEvent.click(await screen.findByRole('button', { name: 'Continue' }));
+    expect((await reviewState()).parsedData.total).toBe(12.47);
+    expect(gemini.count('parse')).toBe(1);
     expect(fake.current.state.uploads).toHaveLength(0);
   });
 

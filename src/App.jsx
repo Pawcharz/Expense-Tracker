@@ -1,9 +1,10 @@
-import { lazy, Suspense } from 'react';
+import { lazy, Suspense, useEffect } from 'react';
 import { Routes, Route, useLocation } from 'react-router-dom';
 import ProtectedRoute from './components/ProtectedRoute';
 import BottomNav from './components/BottomNav';
 import Login from './pages/Login';
 import Scan from './pages/Scan';
+import { reloadIfUpdated } from './lib/appUpdate';
 // Scan is the start page and loads with the app. Every other page (Analytics
 // pulls in the whole charting library) is fetched only when it is opened, so
 // the app starts faster. Review is prefetched as soon as the app is idle,
@@ -31,6 +32,8 @@ const NO_NAV_PATHS = ['/login', '/review', '/manual', '/import'];
 export default function App() {
   const location = useLocation();
   const showNav = !NO_NAV_PATHS.includes(location.pathname);
+  // e.g. an update arrived during Review: switch to it once the receipt is saved
+  useEffect(() => { reloadIfUpdated(); }, [location.pathname]);
 
   return (
     <>

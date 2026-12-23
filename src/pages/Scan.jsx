@@ -8,6 +8,7 @@ import { parseReceiptImage, getImageChunks, stitchImages, prepareUploadFile } fr
 import ImageCropper from '../components/ImageCropper';
 import { usePasteImage } from '../hooks/usePasteImage';
 import { savePendingScan, updatePendingScan, deletePendingScan, listPendingScans } from '../lib/pendingScan';
+import { APP_VERSION, setBusy } from '../lib/appUpdate';
 
 export default function Scan() {
   const { user } = useAuth();
@@ -23,6 +24,13 @@ export default function Scan() {
   const [pending, setPending] = useState(null);        // unfinished scan from an earlier visit
   const hiddenDuringRun = useRef(false);
   const retryWhenVisible = useRef(null);
+
+  // No reload into a new app version while a photo or a scan is in progress.
+  const working = loading || !!cropFile || pages.length > 0 || !!duplicate;
+  useEffect(() => {
+    setBusy('scan', working);
+    return () => setBusy('scan', false);
+  }, [working]);
 
   // An unfinished scan (page killed mid-scan, or Review left without saving)?
   useEffect(() => {
@@ -101,13 +109,16 @@ export default function Scan() {
       // Gemini gets each page as its own slices (the multi-slice path merges
       // overlaps); storage gets one image (several pages stitched together).
       // Steps already done before an interruption are not repeated.
-      const parsePromise = job.parsedData
+      // An answer read by an older app version is read again: it may have the
+      // very mistakes the update fixed.
+      const parsePromise = job.parsedData && job.parsedBy === APP_VERSION
         ? Promise.resolve(job.parsedData)
         : Promise.all(files.map(f => getImageChunks(f)))
           .then(chunkLists => parseReceiptImage(chunkLists.flat(), job.language || language))
           .then(async parsedData => {
             job.parsedData = parsedData;
-            await updatePendingScan(job.id, { parsedData });
+            job.parsedBy = APP_VERSION;
+            await updatePendingScan(job.id, { parsedData, parsedBy: APP_VERSION });
             return parsedData;
           });
       const uploadPromise = job.fileName ? Promise.resolve({ file: job.storedFile, fileName: job.fileName }) : (async () => {

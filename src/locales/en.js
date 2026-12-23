@@ -89,6 +89,7 @@ export default {
   priceShort: 'Unit price',
   discShort: 'Discount',
   addItem: 'Add item',
+  appVersion: 'App version',
   totalLabel: 'Total',
   totalMismatch: 'The receipt says {printed}. The items differ by {gap}. Check them, or add the difference as one line.',
   useReceiptTotal: 'Match the receipt',
