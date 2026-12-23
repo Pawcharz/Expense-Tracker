@@ -1,0 +1,11 @@
+{
+  // Cloudflare deploy settings. Without this file Cloudflare guesses them on
+  // every build, using whatever version of its tool is newest that day.
+  "name": "expense-tracker",
+  "compatibility_date": "2026-06-14",
+  "observability": { "enabled": true },
+  "assets": {
+    "directory": "./dist",
+    "not_found_handling": "single-page-application"
+  }
+}
