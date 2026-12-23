@@ -269,6 +269,28 @@ function needsSecondRead(data) {
   return gap !== null && Math.abs(gap) > Math.max(0.05, data.total * 0.005);
 }
 
+// Delivery and service charges, in the languages receipts here are printed in.
+const FEE_NAME = /\b(delivery|services?|fee)\b|dostaw|usług|serwis|opłat/i;
+const isFee = i => FEE_NAME.test(`${i.name} ${i.raw_name}`);
+const lineSum = i => itemsSum([i]);
+
+// Gemini sometimes charges a fee whose only price is crossed out (free delivery
+// with Glovo PRIME). The total gives it away: when the items come out too high
+// and leaving fees out explains it, those fees were waived.
+export function dropWaivedFees(data) {
+  // a fee of 0 is a waived fee that was read correctly: not worth a line
+  const cleaned = { ...data, items: (data.items || []).filter(i => !(isFee(i) && lineSum(i) === 0)) };
+  if (!needsSecondRead(cleaned) || totalGap(cleaned) < 0) return cleaned;
+  const fees = cleaned.items.filter(isFee).slice(0, 4);
+  let best = cleaned;
+  for (let mask = 1; mask < 1 << fees.length; mask++) {
+    const dropped = fees.filter((_, n) => mask & (1 << n));
+    const option = { ...cleaned, items: cleaned.items.filter(i => !dropped.includes(i)) };
+    if (!needsSecondRead(option) && Math.abs(totalGap(option)) < Math.abs(totalGap(best))) best = option;
+  }
+  return best;
+}
+
 function buildRecheckNote(data) {
   const lines = data.items.map(i => `${i.quantity} x ${i.price} - ${i.discount} | ${i.raw_name}`).join('\n');
   return `
@@ -281,6 +303,10 @@ ${lines}`;
 // The items must add up to the printed total. If they clearly do not, read the
 // images once more and keep the read that fits the total better.
 async function readChecked(read) {
+  return dropWaivedFees(await readTwiceIfOff(read));
+}
+
+async function readTwiceIfOff(read) {
   const first = await read('');
   if (!needsSecondRead(first)) return first;
   try {

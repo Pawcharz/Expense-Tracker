@@ -2014,3 +2014,4 @@ a {
   background: rgba(183, 121, 31, 0.12);
 }
 .total-mismatch p { margin: 0 0 10px; font-size: 14px; }
+.total-mismatch-btn { color: var(--text); border-color: #b7791f; }

@@ -236,3 +236,35 @@ describe('items must add up to the printed total', () => {
     expect(g.calls).toHaveLength(1);
   });
 });
+
+describe('waived delivery fees', () => {
+  const item = (name, price, quantity = 1) => ({ name, raw_name: name, price, quantity, discount: 0, category_group: 'Groceries', category: 'Snacks & Sweets' });
+  const products = [item('Szynka', 7.29, 3), item('Reszta', 205.41)]; // 227.28
+  const read = async (items, total = 227.69) => {
+    const g = installFakeGemini({ parse: () => sampleReceipt({ items, total }) });
+    return { names: (await parseReceiptImage([chunk('1'), chunk('2')])).items.map(i => i.name), calls: g.calls.length };
+  };
+
+  it('the real Glovo case: crossed-out delivery charged in both reads is dropped, services kept', async () => {
+    const r = await read([...products, item('Delivery', 5.99), item('Services', 0.67)]);
+    expect(r).toEqual({ names: ['Szynka', 'Reszta', 'Services'], calls: 2 });
+  });
+  it('several waived fees', async () => {
+    expect((await read([...products, item('Dostawa', 5.99), item('Opłata serwisowa', 3.99)], 227.28)).names).toEqual(['Szynka', 'Reszta']);
+  });
+  it('a fee that was really paid stays', async () => {
+    expect(await read([...products, item('Delivery', 5.99)], 233.27)).toEqual({ names: ['Szynka', 'Reszta', 'Delivery'], calls: 1 });
+  });
+  it('a gap the fee does not explain is left for Review to show', async () => {
+    expect((await read([...products, products[0], item('Delivery', 5.99)], 233.27)).names).toContain('Delivery');
+  });
+  it('products are never dropped, even when one matches the gap', async () => {
+    expect((await read([...products, item('Pizza', 5.99)], 227.28)).names).toContain('Pizza');
+  });
+  it('no printed total: nothing is dropped', async () => {
+    expect((await read([...products, item('Delivery', 5.99)], null)).names).toContain('Delivery');
+  });
+  it('a 0.00 fee gets no line', async () => {
+    expect((await read([...products, item('Delivery', 0)], 227.28)).names).toEqual(['Szynka', 'Reszta']);
+  });
+});

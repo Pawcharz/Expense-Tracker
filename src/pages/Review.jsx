@@ -377,7 +377,7 @@ export default function Review() {
               .replace('{printed}', `${printedTotal.toFixed(2)} ${currency}`)
               .replace('{gap}', `${gap > 0 ? '+' : '−'}${Math.abs(gap).toFixed(2)}`)}
           </p>
-          <button className="btn btn-ghost" onClick={addAdjustment}>{t('useReceiptTotal')}</button>
+          <button className="btn btn-ghost total-mismatch-btn" onClick={addAdjustment}>{t('useReceiptTotal')}</button>
         </div>
       )}
 

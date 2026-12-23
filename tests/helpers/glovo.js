@@ -64,10 +64,26 @@ export async function drawGlovo({ width = 1080, order = GLOVO_ORDER, type = 'ima
     const products = order.reduce((s, o) => s + (o[3]?.was ?? o[2]), 0), sub = order.reduce((s, o) => s + o[2], 0);
     const row = (a, b, st) => { text(a, 58, y, st); text(b, 1035, y, { ...st, align: 'right' }); y += 115; };
     row('Products', money(products)); row('Promotions', money(sub - products)); row('Subtotal', money(sub), { weight: 700 });
-    y += 50; text('PRIME', 700, y, { color: '#5b3fd6', weight: 700, size: 34 });
-    row('Delivery', money(5.99), {}); if (!measure) ctx.fillRect(885, y - 128, 150, 3);
-    text('PRIME', 540, y, { color: '#5b3fd6', weight: 700, size: 34 });
-    text(money(3.99), 870, y, { align: 'right', strike: true }); row('Services', money(0.67));
+    // PRIME badge + thin strike-through, as Glovo draws them.
+    const badge = (x) => {
+      if (!measure) { ctx.fillStyle = '#5a45d0'; ctx.beginPath(); ctx.roundRect(x, y - 42, 210, 56, 8); ctx.fill(); ctx.fillStyle = '#f5b04c'; ctx.beginPath(); ctx.arc(x + 32, y - 14, 17, 0, 7); ctx.fill(); }
+      text('PRIME', x + 60, y, { color: '#fff', weight: 700, size: 38 });
+    };
+    const fee = (name, was, paid) => {
+      text(name, 58, y, { color: '#333', size: 40 });
+      let x = 1021;
+      ctx.font = '400 40px Arial, sans-serif';
+      if (paid) { text(money(paid), x, y, { align: 'right', size: 40, weight: 400, color: '#333' }); x -= ctx.measureText(money(paid)).width + 26; }
+      ctx.font = '400 40px Arial, sans-serif';
+      const w = ctx.measureText(money(was)).width;
+      text(money(was), x, y, { align: 'right', size: 40, weight: 400, color: '#333' });
+      if (!measure) ctx.fillRect(x - w, y - 14, w, 2);
+      badge(x - w - 235);
+      y += 113;
+    };
+    y += 50;
+    fee('Delivery', GLOVO_FEES.delivery.was, GLOVO_FEES.delivery.paid);
+    fee('Services', GLOVO_FEES.services.was, GLOVO_FEES.services.paid);
     y += 60; row('Total paid', money(GLOVO_TOTAL), { size: 56, weight: 700 });
     text('Was charged on your card ending in 0000', 150, y, { size: 36 });
     text('Delivery details', 58, y += 210, { size: 56, weight: 700 });
@@ -80,6 +96,6 @@ export async function drawGlovo({ width = 1080, order = GLOVO_ORDER, type = 'ima
   const ctx = c.getContext('2d');
   ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, c.width, c.height); ctx.scale(k, k);
   paint(ctx, false);
-  const blob = await new Promise(r => c.toBlob(r, type));
+  const blob = await new Promise(r => c.toBlob(r, type, 0.85));
   return new File([blob], 'glovo.png', { type });
 }
