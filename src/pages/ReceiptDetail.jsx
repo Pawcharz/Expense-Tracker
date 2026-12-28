@@ -209,12 +209,18 @@ export default function ReceiptDetail() {
   async function handleDelete() {
     setDeleting(true);
     try {
-      if (receipt.image_url) {
-        const path = receipt.image_url.split('/receipts/')[1];
-        if (path) await supabase.storage.from('receipts').remove([decodeURIComponent(path)]);
-      }
       const { error: err } = await supabase.from('receipts').delete().eq('id', id);
       if (err) throw err;
+      if (receipt.image_url) {
+        // Entries added from one picture share it: remove the picture only
+        // together with the last of them. When in doubt, keep it.
+        const { data: sharing, error: shareErr } = await supabase
+          .from('receipts').select('id').eq('image_url', receipt.image_url).limit(1);
+        const path = receipt.image_url.split('/receipts/')[1];
+        if (path && !shareErr && sharing?.length === 0) {
+          await supabase.storage.from('receipts').remove([decodeURIComponent(path)]);
+        }
+      }
       navigate('/history', { replace: true });
     } catch (err) {
       setError(err.message);

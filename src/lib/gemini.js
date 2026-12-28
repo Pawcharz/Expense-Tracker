@@ -495,13 +495,15 @@ export function imageFileToBase64(file) {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// Bank statement / transaction list parsing
-// A screenshot of a banking app's transaction list → one entry per transaction.
+// Many entries from one picture
+// A screenshot of any list of payments (bank app, ride or order history), or a
+// photo of one or more receipts → one entry per payment.
 // ─────────────────────────────────────────────────────────────────────────────
 
 const STATEMENT_RESPONSE_SCHEMA = {
   type: 'object',
   properties: {
+    picture_type: { type: 'string', enum: ['list', 'single_receipt', 'several_receipts'] },
     currency: { type: 'string', nullable: true },
     transactions: {
       type: 'array',
@@ -528,14 +530,17 @@ const STATEMENT_RESPONSE_SCHEMA = {
       },
     },
   },
-  required: ['transactions'],
+  required: ['picture_type', 'transactions'],
 };
 
 function buildStatementPrompt(language, todayIso) {
   const nameLang = language === 'pl' ? 'Polish' : 'English';
   const groups = GROUP_NAMES.join(', ');
   const categories = CATEGORY_NAMES.join(', ');
-  return `You are a bank transaction list parser. The image is a screenshot of a banking / card app showing a LIST OF SEPARATE TRANSACTIONS (one row per payment). Extract EVERY transaction row as a separate entry.
+  return `You turn a picture into a list of SEPARATE PAYMENTS. First decide picture_type:
+- list: a screenshot of a list with one row per payment: a banking / card app, a ride history (Bolt, Uber, FreeNow), an order history (Glovo, Wolt, Uber Eats, Allegro, Amazon), tickets, subscriptions. Extract EVERY row as a separate entry.
+- single_receipt: ONE receipt, invoice or the details of ONE order or ride. Return exactly one entry with the final total paid, NOT one entry per product.
+- several_receipts: a photo with two or more separate receipts. Return one entry per receipt with its final total paid, never one per product.
 
 Today's date is ${todayIso}. Use it to resolve relative date headers such as "Today", "Yesterday", "Dziś", "Wczoraj", or dates without a year (assume the most recent past occurrence).
 
@@ -545,7 +550,8 @@ Rules:
 - Each row in the list = one transaction. Never merge rows. Never invent rows.
 - Section headers (dates like "Monday, 12 May" or "Yesterday") apply to every row beneath them until the next header.
 - merchant: a clean, human-readable merchant name in ${nameLang}. Strip card-processor noise like "CARD PAYMENT", "PLATNOSC KARTA", city names, terminal ids, reference numbers, "*", trailing country codes. e.g. "UBER *TRIP HELP.UBER.COM" → "Uber", "ZABKA Z1234 K.1 WARSZAWA" → "Żabka".
-- raw_description: the row description exactly as displayed.
+- HISTORY OF ONE APP: rows of a ride or order history often show only an address, a route or a restaurant. For rides, merchant is the app itself on EVERY row (e.g. "Bolt"), recognised from its name, logo or design; if the app cannot be recognised use the word for "Taxi" in ${nameLang}. For orders, merchant is the restaurant or shop when shown, otherwise the app.
+- raw_description: the row description exactly as displayed (for a ride: the address or route).
 - date_on_screen: true if the transaction's date can be determined from the screenshot (row or section header). false otherwise.
 - date: ONLY when date_on_screen is true. Format YYYY-MM-DDTHH:MM (24h). If a time is visible for the row, include it and set time_on_screen=true; otherwise use T12:00 and set time_on_screen=false. Year first, never swap day and month. null when date_on_screen is false.
 - amount: the absolute (positive) transaction amount as displayed for that row.
@@ -557,6 +563,8 @@ Rules:
 - is_own_transfer: true when the row moves money between the user's OWN accounts (e.g. "Przelew własny", "Own transfer", transfer to savings / own card / own account, counterparty is the account holder). These are not spending. false otherwise.
 ${KIND_RULES}
 - Pending / not-yet-booked transactions still count; include them.
+- Leave out rows that cost nothing: cancelled, failed, declined or free rides and orders. A cancelled ride with a cancellation fee IS included, with the fee as amount.
+- Leave out a row that is cut off at the edge of the picture so that its amount cannot be read. Never guess an amount.
 - Ignore running balance figures, account totals, and "available funds" — those are NOT transactions.`;
 }
 
@@ -564,6 +572,7 @@ ${KIND_RULES}
 function normalizeStatementData(data) {
   const txs = Array.isArray(data.transactions) ? data.transactions : [];
   return {
+    picture_type: data.picture_type || 'list',
     currency: data.currency || null,
     transactions: txs.map(tx => ({
       merchant: (tx.merchant || '').trim(),
@@ -577,56 +586,62 @@ function normalizeStatementData(data) {
       category_group: tx.category_group || 'Other',
       category: tx.category || 'Uncategorized',
       kind: KIND_ENUM.includes(tx.kind) ? tx.kind : 'normal',
-    })),
+    })).filter(tx => tx.amount > 0),
   };
 }
 
-async function parseStatementImageDirect(base64, mimeType, language, apiKey, todayIso) {
+function localTodayIso() {
+  const d = new Date();
+  const pad = n => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
+// A normal receipt, read with the full receipt prompt, as one entry that
+// carries its line items.
+function receiptToEntry(data) {
+  const items = data.items || [];
+  const biggest = items.reduce((a, b) => (!a || itemsSum([b]) > itemsSum([a]) ? b : a), null);
+  return {
+    merchant: (data.store || '').trim(),
+    raw_description: '',
+    date: data.date || null,
+    time_on_screen: Boolean(data.date && !data.date.endsWith('T00:00')),
+    amount: data.total > 0 ? data.total : Math.round(itemsSum(items) * 100) / 100,
+    is_expense: true,
+    is_own_transfer: false,
+    currency: data.currency || null,
+    category_group: biggest?.category_group || 'Other',
+    category: biggest?.category || 'Uncategorized',
+    kind: data.kind,
+    items,
+  };
+}
+
+// Main entry point for one picture on the "add many" page (ImportStatement.jsx).
+// Accepts the chunk array produced by getImageChunks(). A picture of a single
+// receipt is read again with the receipt prompt, so it keeps its line items.
+export async function parsePictureEntries(chunks, language = 'en') {
+  const apiKey = import.meta.env.VITE_GEMINI_API_KEY;
+  const preamble = chunks.length === 1 ? '' :
+    `The picture is given as ${chunks.length} images. They are consecutive vertical sections of ONE long picture, in order from top to bottom. Neighbouring sections overlap a little, so a row near the bottom of one image may appear again near the top of the next: return it exactly ONCE.\n\n`;
   const result = await geminiCall(
     apiKey,
     [
-      { text: buildStatementPrompt(language, todayIso) },
-      { inline_data: { mime_type: mimeType, data: base64 } },
+      { text: preamble + buildStatementPrompt(language, localTodayIso()) },
+      ...chunks.map(c => ({ inline_data: { mime_type: c.mimeType, data: c.base64 } })),
     ],
     {
       temperature: 0.1,
-      maxOutputTokens: 32768,
+      maxOutputTokens: chunks.length === 1 ? 32768 : 65536,
       responseMimeType: 'application/json',
       responseSchema: STATEMENT_RESPONSE_SCHEMA,
     }
   );
-  return normalizeStatementData(JSON.parse(result));
-}
+  const parsed = normalizeStatementData(JSON.parse(result));
+  if (parsed.picture_type !== 'single_receipt') return parsed;
 
-async function parseStatementText(text, language, apiKey, todayIso, numChunks) {
-  const result = await geminiCall(
-    apiKey,
-    [{ text: `${buildStatementPrompt(language, todayIso)}\n\nTransaction list text:\n${text}` }],
-    {
-      temperature: 0.1,
-      maxOutputTokens: Math.min(32768 * numChunks, 65536),
-      responseMimeType: 'application/json',
-      responseSchema: STATEMENT_RESPONSE_SCHEMA,
-    }
-  );
-  return normalizeStatementData(JSON.parse(result));
-}
-
-// Main entry point for bank-statement screenshots (called by ImportStatement.jsx).
-// Accepts the same chunk array produced by getImageChunks().
-export async function parseBankStatementImage(chunks, language = 'en') {
-  const apiKey = import.meta.env.VITE_GEMINI_API_KEY;
-  const todayIso = new Date().toISOString().slice(0, 10);
-
-  if (chunks.length === 1) {
-    return parseStatementImageDirect(chunks[0].base64, chunks[0].mimeType, language, apiKey, todayIso);
-  }
-
-  const ocrTexts = await Promise.all(
-    chunks.map(c => ocrChunk(c.base64, c.mimeType, apiKey))
-  );
-  const mergedText = await mergeOcrTexts(ocrTexts, apiKey);
-  return parseStatementText(mergedText, language, apiKey, todayIso, chunks.length);
+  const entry = receiptToEntry(await parseReceiptImage(chunks, language));
+  return { ...parsed, currency: entry.currency, transactions: entry.amount > 0 ? [entry] : [] };
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

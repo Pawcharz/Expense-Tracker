@@ -1331,6 +1331,15 @@ a {
 .import-dup-badge span {
   flex: 1;
 }
+.import-notice {
+  margin-bottom: 12px;
+  white-space: pre-line;
+}
+.import-add-more {
+  width: auto;
+  padding: 8px 12px;
+  font-size: 13px;
+}
 .import-dup-exact {
   background: #ef444418;
   border: 1px solid #ef444440;
