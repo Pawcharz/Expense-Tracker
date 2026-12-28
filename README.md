@@ -7,7 +7,7 @@ A progressive web app for scanning receipts with AI, tracking spending, and mana
 - **AI receipt scanning** — photograph a receipt (or several photos of a long one), crop and rotate it in the app, and have Gemini 2.5 Flash extract store, date, total, and every line item with category assignment
 - **Manual entry** — add receipts without a photo when needed
 - **Clipboard paste** — on a computer, press Ctrl+V on the Scan or Import page to use a screenshot straight from the clipboard
-- **Bank statement import** — screenshot your bank/card transaction list or load the bank's CSV export and every row is saved as its own receipt; rows that match an existing receipt (same amount, same day) are flagged as duplicates and unchecked by default, with a softer warning for matches within ±2 days
+- **Add many at once** — pick one or more pictures (ride or order history such as Bolt or Glovo, bank transaction lists, receipts) or a bank CSV export, and every payment becomes its own entry. Entries already saved (same amount, same day) and rows repeated on overlapping screenshots are flagged and unchecked by default, with a softer warning for matches within ±2 days. Each saved receipt matches only one row, so two equal rides on one day are told apart
 - **History with search** — browse all past receipts, search by store name or date
 - **Analytics** — spending charts with drill-down into category groups and subcategories; monthly budget tracking per group
 - **Expense kinds** — tag each receipt as normal, unusual (irregular purchases tracked against a yearly budget and a ±2-month running average) or mandatory (unavoidable, no limit); budgets count only normal spending, and the Analytics tab shows each kind in its own section plus a grand total
@@ -35,7 +35,7 @@ src/
     Scan.jsx               # Camera / file-pick interface, calls Gemini API
     Review.jsx             # Edit AI-parsed items before saving
     ManualEntry.jsx        # Form-based receipt entry without a photo
-    ImportStatement.jsx    # Bank statement screenshot → many receipts, with duplicate detection
+    ImportStatement.jsx    # Pictures or bank CSV → many receipts, with duplicate detection
     History.jsx            # Paginated receipt list with search
     ReceiptDetail.jsx      # Single receipt view with item breakdown
     Analytics.jsx          # Charts, category drill-down, budget progress bars
@@ -48,7 +48,7 @@ src/
     CategoryBadge.jsx      # Coloured chip showing category group
   lib/
     supabase.js            # Supabase client singleton
-    gemini.js              # parseReceiptImage(), parseBankStatementImage() and prompt construction
+    gemini.js              # parseReceiptImage(), parsePictureEntries() and prompt construction
     duplicates.js          # Matches parsed transactions against existing receipts
     csvStatement.js        # Parses bank CSV exports (Erste/Santander layout, decimal commas, CP1250)
     categories.js          # Category/group lookup helpers and i18n maps

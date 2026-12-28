@@ -1,14 +1,14 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Image, FileSpreadsheet, AlertTriangle, Copy, Trash2, ChevronLeft, ClipboardPaste } from 'lucide-react';
+import { Image, FileSpreadsheet, AlertTriangle, Copy, Trash2, ChevronLeft, ClipboardPaste, ImagePlus } from 'lucide-react';
 import { useAuth } from '../hooks/useAuth';
 import { useLanguage } from '../hooks/useLanguage';
 import { useCurrency } from '../hooks/useCurrency';
 import { supabase } from '../lib/supabase';
-import { parseBankStatementImage, categorizeTransactions, getImageChunks } from '../lib/gemini';
+import { parsePictureEntries, categorizeTransactions, getImageChunks, prepareUploadFile, itemsSum } from '../lib/gemini';
 import { parseBankCsv } from '../lib/csvStatement';
 import { fetchCategoryData } from '../lib/categories';
-import { fetchExistingReceiptsAround, findDuplicate } from '../lib/duplicates';
+import { fetchExistingReceiptsAround, matchDuplicates, findRepeats } from '../lib/duplicates';
 import KindSelector from '../components/KindSelector';
 import { normalizeKind } from '../lib/kinds';
 import { usePasteImage } from '../hooks/usePasteImage';
@@ -32,6 +32,16 @@ async function readTextFile(file) {
   }
 }
 
+// How many pictures are read at the same time.
+const PARALLEL_READS = 3;
+
+// A receipt's lines do not always add up to its total (or the user changed the
+// amount): the difference is saved as one adjustment line, as on Review.
+function amountGap(row) {
+  if (!row.items?.length) return 0;
+  return Math.round(((parseFloat(row.amount) || 0) - itemsSum(row.items)) * 100) / 100;
+}
+
 export default function ImportStatement() {
   const { user } = useAuth();
   const { language, t } = useLanguage();
@@ -45,7 +55,8 @@ export default function ImportStatement() {
   const [loadingMsg, setLoadingMsg] = useState('');
   const [error, setError] = useState('');
   const [rows, setRows] = useState([]);
-  const [imageUrl, setImageUrl] = useState(null);
+  const [notice, setNotice] = useState('');     // pictures that could not be read
+  const nextId = useRef(0);
   const [groups, setGroups] = useState([]);
   const [categoriesByGroup, setCategoriesByGroup] = useState({});
   const [categoryMap, setCategoryMap] = useState({});
@@ -59,24 +70,40 @@ export default function ImportStatement() {
     });
   }, []);
 
-  // Shared by the screenshot and CSV paths: run duplicate detection and
-  // build the editable review rows.
-  async function buildRows(parsed) {
+  // Shared by the picture and CSV paths: run duplicate detection and add
+  // editable review rows. `sources` is [{ picture, currency, transactions }],
+  // one per picture; rows already on the screen are kept.
+  async function addRows(sources) {
     setLoadingMsg(t('checkingDuplicates'));
-    const existing = await fetchExistingReceiptsAround(user.id, parsed.transactions);
+    const lists = sources.map(({ picture = null, currency, transactions }) => transactions.map(tx => ({
+      ...tx, picture, currency: tx.currency || currency || displayCurrency || 'PLN',
+    })));
 
-    const fallbackCurrency = parsed.currency || displayCurrency || 'PLN';
-    const nextRows = parsed.transactions.map((tx, i) => {
-      const currency = tx.currency || fallbackCurrency;
-      const dup = findDuplicate({ ...tx, currency }, existing);
+    // The same payment on two overlapping screenshots, or on one added earlier.
+    const earlier = rows.filter(r => !r.repeated).map(r => r.tx);
+    const repeats = findRepeats([earlier, ...lists]).slice(1).flat();
+    const txs = lists.flat();
+
+    const claimed = new Set(rows.map(r => r.duplicate?.receipt.id).filter(Boolean));
+    const existing = (await fetchExistingReceiptsAround(user.id, txs)).filter(r => !claimed.has(r.id));
+    // Repeats take no part here, or they would use up another saved receipt.
+    const firsts = txs.filter((_, i) => !repeats[i]);
+    const matches = new Map(matchDuplicates(firsts, existing).map((dup, i) => [firsts[i], dup]));
+
+    const nextRows = txs.map((tx, i) => {
+      const dup = matches.get(tx) || null;
       return {
-        _id: i,
+        _id: nextId.current++,
+        tx,
+        picture: tx.picture,
+        repeated: repeats[i],
+        items: tx.items || [],
         merchant: tx.merchant,
         raw_description: tx.raw_description,
         date: toDatetimeLocal(tx.date),
         dateInferred: !tx.date,
         amount: tx.amount ? tx.amount.toFixed(2) : '',
-        currency,
+        currency: tx.currency,
         is_expense: tx.is_expense,
         is_own_transfer: Boolean(tx.is_own_transfer),
         // Suggested by Gemini; confirmed by the user on this screen.
@@ -84,13 +111,13 @@ export default function ImportStatement() {
         category_group: tx.category_group,
         category: tx.category,
         duplicate: dup,
-        // Exact duplicates, incoming money and transfers between the user's
-        // own accounts are unchecked by default.
-        selected: dup?.level !== 'exact' && tx.is_expense && !tx.is_own_transfer,
+        // Entries already saved, repeats, incoming money and transfers between
+        // the user's own accounts are unchecked by default.
+        selected: dup?.level !== 'exact' && !repeats[i] && tx.is_expense && !tx.is_own_transfer,
       };
     });
 
-    setRows(nextRows);
+    setRows(prev => [...prev, ...nextRows]);
     setStage('review');
   }
 
@@ -106,8 +133,7 @@ export default function ImportStatement() {
 
       setLoadingMsg(t('categorizingTransactions'));
       const transactions = await categorizeTransactions(parsed.transactions, language);
-      setImageUrl(null);
-      await buildRows({ currency: parsed.currency, transactions });
+      await addRows([{ currency: parsed.currency, transactions }]);
     } catch (err) {
       console.error(err);
       setError(err.message || t('failedToProcessStatement'));
@@ -122,45 +148,64 @@ export default function ImportStatement() {
     e.target.value = '';
   }
 
-  async function processFile(file) {
-    if (!file) return;
+  // Read every picture on its own. One that fails does not stop the others.
+  async function processFiles(files) {
+    if (!files.length || loading) return;
     setLoading(true);
     setError('');
-    setLoadingMsg(t('readingStatement'));
+    setNotice('');
+    let done = 0;
+    const progress = () => setLoadingMsg(files.length === 1
+      ? t('readingPicture')
+      : t('readingPictures').replace('{done}', done).replace('{n}', files.length));
+    progress();
 
     try {
-      const mimeType = file.type || 'image/jpeg';
-      const fileExt = file.name.split('.').pop() || 'jpg';
-      const fileName = `${user.id}/statements/${crypto.randomUUID()}.${fileExt}`;
+      const results = new Array(files.length);
+      let next = 0;
+      const worker = async () => {
+        while (next < files.length) {
+          const i = next++;
+          try {
+            const parsed = await parsePictureEntries(await getImageChunks(files[i]), language);
+            if (!parsed.transactions.length) throw new Error(t('noTransactionsFound'));
+            // Uploaded only on save, and only if an entry from it is kept.
+            const picture = { file: await prepareUploadFile(files[i]), url: null };
+            results[i] = { picture, currency: parsed.currency, transactions: parsed.transactions };
+          } catch (err) {
+            console.error(err);
+            results[i] = { error: err.message || t('failedToProcessStatement') };
+          }
+          done++;
+          progress();
+        }
+      };
+      await Promise.all(Array.from({ length: Math.min(PARALLEL_READS, files.length) }, worker));
 
-      const [uploadResult, chunks] = await Promise.all([
-        supabase.storage.from('receipts').upload(fileName, file, { contentType: mimeType }),
-        getImageChunks(file),
-      ]);
-      if (uploadResult.error) throw uploadResult.error;
-      const { data: { publicUrl } } = supabase.storage.from('receipts').getPublicUrl(fileName);
-      setImageUrl(publicUrl);
-
-      const parsed = await parseBankStatementImage(chunks, language);
-      if (!parsed.transactions.length) throw new Error(t('noTransactionsFound'));
-
-      await buildRows(parsed);
+      const read = results.filter(r => !r.error);
+      const failed = results.map((r, i) => r.error && `${i + 1}: ${r.error}`).filter(Boolean);
+      if (!read.length) throw new Error(files.length === 1 ? results[0].error : failed.join('\n'));
+      await addRows(read);
+      if (failed.length) {
+        setNotice(`${t('picturesFailed').replace('{failed}', failed.length).replace('{n}', files.length)}\n${failed.join('\n')}`);
+      }
     } catch (err) {
       console.error(err);
-      setError(err.message || t('failedToProcessStatement'));
+      // With entries already on the screen, say it at the top, next to the button.
+      (rows.length ? setNotice : setError)(err.message || t('failedToProcessStatement'));
     } finally {
       setLoading(false);
     }
   }
 
   function handleFileChange(e) {
-    const file = e.target.files?.[0];
-    if (file) processFile(file);
+    const files = [...(e.target.files || [])];
     e.target.value = '';
+    processFiles(files);
   }
 
-  // Ctrl+V on the pick screen, or the explicit paste button.
-  const { pasteFromClipboard } = usePasteImage(processFile, stage === 'pick' && !loading);
+  // Ctrl+V with an image, or the explicit paste button.
+  const { pasteFromClipboard } = usePasteImage(file => processFiles([file]), !loading && !saving);
   async function handlePasteClick() {
     if (loading) return;
     const res = await pasteFromClipboard();
@@ -168,14 +213,14 @@ export default function ImportStatement() {
   }
 
   async function openPicker() {
-    if (loading) return;
+    if (loading || saving) return;
     if (window.showOpenFilePicker) {
       try {
-        const [handle] = await window.showOpenFilePicker({
+        const handles = await window.showOpenFilePicker({
           types: [{ description: 'Images', accept: { 'image/*': ['.jpg', '.jpeg', '.png', '.gif', '.webp', '.heic'] } }],
-          multiple: false,
+          multiple: true,
         });
-        processFile(await handle.getFile());
+        processFiles(await Promise.all(handles.map(h => h.getFile())));
         return;
       } catch (err) {
         if (err.name === 'AbortError') return;
@@ -198,11 +243,14 @@ export default function ImportStatement() {
   }
 
   const selectedRows = useMemo(() => rows.filter(r => r.selected), [rows]);
-  const duplicateCount = useMemo(() => rows.filter(r => r.duplicate).length, [rows]);
-  const selectedTotal = useMemo(
-    () => selectedRows.reduce((s, r) => s + (parseFloat(r.amount) || 0), 0),
-    [selectedRows]
-  );
+  const savedCount = useMemo(() => rows.filter(r => r.duplicate?.level === 'exact').length, [rows]);
+  // Pictures can mix currencies, which must not be added together.
+  const selectedTotal = useMemo(() => {
+    const sums = {};
+    for (const r of selectedRows) sums[r.currency] = (sums[r.currency] || 0) + (parseFloat(r.amount) || 0);
+    const parts = Object.entries(sums).map(([c, sum]) => `${sum.toFixed(2)} ${c}`);
+    return parts.join(' + ') || `0.00 ${displayCurrency}`;
+  }, [selectedRows, displayCurrency]);
   const allSelected = rows.length > 0 && selectedRows.length === rows.length;
 
   function toggleAll() {
@@ -210,42 +258,73 @@ export default function ImportStatement() {
     setRows(prev => prev.map(r => ({ ...r, selected: next })));
   }
 
+  // Upload a picture once; every entry read from it points to the same file.
+  async function uploadPicture(picture) {
+    if (picture.url) return;
+    const { file } = picture;
+    const fileExt = file.name.split('.').pop() || 'jpg';
+    const fileName = `${user.id}/statements/${crypto.randomUUID()}.${fileExt}`;
+    const { error: uploadError } = await supabase.storage
+      .from('receipts')
+      .upload(fileName, file, { contentType: file.type || 'image/jpeg' });
+    if (uploadError) throw uploadError;
+    picture.url = supabase.storage.from('receipts').getPublicUrl(fileName).data.publicUrl;
+  }
+
+  function itemsFor(row, receiptId) {
+    const line = (name, raw, price, discount, quantity, category) => ({
+      receipt_id: receiptId,
+      name,
+      raw_name: raw || null,
+      price,
+      discount,
+      quantity,
+      category_id: categoryMap[category]?.id || null,
+    });
+    const amount = parseFloat(row.amount) || 0;
+    if (!row.items.length) {
+      return [line(row.merchant || t('unknownStore'), row.raw_description, amount, 0, 1, row.category)];
+    }
+    const lines = row.items.map(i => line(
+      i.name || i.raw_name || t('unknownStore'), i.raw_name, Number(i.price) || 0,
+      Number(i.discount) || 0, Number(i.quantity) || 1, i.category));
+    const gap = amountGap(row);
+    if (gap) lines.push(line(t('adjustmentItem'), '', Math.max(gap, 0), Math.max(-gap, 0), 1, 'Uncategorized'));
+    return lines;
+  }
+
   async function handleSave() {
     if (selectedRows.length === 0) return;
     setSaving(true);
     setError('');
     try {
-      const receiptsToInsert = selectedRows.map(r => ({
-        user_id: user.id,
-        store: r.merchant || null,
-        date: new Date(r.date).toISOString(),
-        total: parseFloat(parseFloat(r.amount || 0).toFixed(2)),
-        currency: r.currency,
-        kind: r.kind || 'normal',
-        image_url: imageUrl || null,
-      }));
+      const pictures = new Set(selectedRows.map(r => r.picture).filter(Boolean));
+      await Promise.all([...pictures].map(uploadPicture));
 
-      const { data: receipts, error: receiptError } = await supabase
+      // Ids are made here, so items always go to the right receipt.
+      const entries = selectedRows.map(row => ({ id: crypto.randomUUID(), row }));
+      const { error: receiptError } = await supabase
         .from('receipts')
-        .insert(receiptsToInsert)
-        .select('id');
+        .insert(entries.map(({ id, row }) => ({
+          id,
+          user_id: user.id,
+          store: row.merchant || null,
+          date: new Date(row.date).toISOString(),
+          total: parseFloat(parseFloat(row.amount || 0).toFixed(2)),
+          currency: row.currency,
+          kind: row.kind || 'normal',
+          image_url: row.picture?.url || null,
+        })));
       if (receiptError) throw receiptError;
 
-      // Supabase preserves insert order, so receipts[i] corresponds to selectedRows[i].
-      const itemsToInsert = receipts.map((receipt, i) => {
-        const r = selectedRows[i];
-        return {
-          receipt_id: receipt.id,
-          name: r.merchant || t('unknownStore'),
-          raw_name: r.raw_description || null,
-          price: parseFloat(r.amount) || 0,
-          discount: 0,
-          quantity: 1,
-          category_id: categoryMap[r.category]?.id || null,
-        };
-      });
-      const { error: itemsError } = await supabase.from('items').insert(itemsToInsert);
-      if (itemsError) throw itemsError;
+      const { error: itemsError } = await supabase
+        .from('items')
+        .insert(entries.flatMap(({ id, row }) => itemsFor(row, id)));
+      if (itemsError) {
+        // Take the receipts back, or saving again would add them all twice.
+        await supabase.from('receipts').delete().in('id', entries.map(e => e.id));
+        throw itemsError;
+      }
 
       navigate('/history', { replace: true });
     } catch (err) {
@@ -255,30 +334,37 @@ export default function ImportStatement() {
     }
   }
 
+  const loadingOverlay = loading && (
+    <div className="loading-overlay">
+      <div className="loading-spinner" />
+      <p>{loadingMsg}</p>
+    </div>
+  );
+  const pictureInput = (
+    <input
+      ref={fileInputRef}
+      type="file"
+      accept="image/*"
+      multiple
+      data-testid="picture-input"
+      style={{ position: 'absolute', opacity: 0, width: 0, height: 0 }}
+      onChange={handleFileChange}
+    />
+  );
+
   if (stage === 'pick') {
     return (
       <div className="scan-page page">
-        {loading && (
-          <div className="loading-overlay">
-            <div className="loading-spinner" />
-            <p>{loadingMsg}</p>
-          </div>
-        )}
+        {loadingOverlay}
         <div className="scan-content">
           <h2 className="scan-title">{t('importStatementTitle')}</h2>
           <p className="scan-subtitle text-muted">{t('importStatementSubtitle')}</p>
 
           <button className="btn btn-secondary" style={{ marginTop: '16px' }} onClick={openPicker} disabled={loading}>
             <Image size={18} />
-            <span>{t('chooseScreenshot')}</span>
+            <span>{t('choosePictures')}</span>
           </button>
-          <input
-            ref={fileInputRef}
-            type="file"
-            accept="image/*"
-            style={{ position: 'absolute', opacity: 0, width: 0, height: 0 }}
-            onChange={handleFileChange}
-          />
+          {pictureInput}
 
           <button className="btn btn-secondary" style={{ marginTop: '10px' }} onClick={() => !loading && csvInputRef.current?.click()} disabled={loading}>
             <FileSpreadsheet size={18} />
@@ -312,7 +398,7 @@ export default function ImportStatement() {
 
           {error && (
             <div className="error-box">
-              <p>{error}</p>
+              <p style={{ whiteSpace: 'pre-line' }}>{error}</p>
               <button className="btn btn-ghost" onClick={() => setError('')}>{t('tryAgain')}</button>
             </div>
           )}
@@ -325,13 +411,19 @@ export default function ImportStatement() {
     <div className="review-page page">
       <div className="review-header">
         <h2>{t('reviewTransactionsTitle')}</h2>
-        {imageUrl && <img src={imageUrl} alt="Statement" className="receipt-thumbnail" />}
+        <button className="btn btn-secondary import-add-more" onClick={openPicker} disabled={loading || saving}>
+          <ImagePlus size={16} />
+          <span>{t('addMorePictures')}</span>
+        </button>
+        {pictureInput}
       </div>
+      {loadingOverlay}
+      {notice && <div className="import-dup-badge import-dup-near import-notice"><span>{notice}</span></div>}
 
       <p className="text-muted" style={{ fontSize: 13, marginBottom: 12 }}>
         {t('importSummary')
           .replace('{count}', rows.length)
-          .replace('{dups}', duplicateCount)}
+          .replace('{dups}', savedCount)}
       </p>
 
       <div className="import-toolbar">
@@ -388,9 +480,16 @@ export default function ImportStatement() {
                   .replace('{store}', r.duplicate.receipt.store || t('unknownStore'))
                   .replace('{date}', new Date(r.duplicate.receipt.date).toLocaleDateString())}
               </span>
-              <button className="import-dup-link" onClick={() => navigate(`/receipt/${r.duplicate.receipt.id}`)}>
+              {/* A new tab, so the entries on this page are not lost. */}
+              <a className="import-dup-link" href={`/receipt/${r.duplicate.receipt.id}`} target="_blank" rel="noreferrer">
                 {t('viewExisting')}
-              </button>
+              </a>
+            </div>
+          )}
+          {r.repeated && (
+            <div className="import-dup-badge import-dup-exact">
+              <Copy size={13} />
+              <span>{t('repeatedEntry')}</span>
             </div>
           )}
           {r.is_own_transfer && (
@@ -418,7 +517,12 @@ export default function ImportStatement() {
               <span className="hint-text text-muted" style={{ fontSize: '0.75rem' }}>{t('dateAutoSet')}</span>
             )}
           </div>
-          <div className="item-row-bottom">
+          {r.items.length > 0 ? (
+            <div className="text-muted" style={{ fontSize: 12 }}>
+              {t('entryItems').replace('{n}', r.items.length)}
+              {amountGap(r) !== 0 && ` ${t('entryItemsGap').replace('{gap}', `${amountGap(r).toFixed(2)} ${r.currency}`)}`}
+            </div>
+          ) : <div className="item-row-bottom">
             <select className="form-select" value={r.category_group} onChange={e => handleGroupChange(r._id, e.target.value)}>
               {groups.map(g => (
                 <option key={g.name} value={g.name}>{t('categoryGroups')[g.name] || g.name}</option>
@@ -429,7 +533,7 @@ export default function ImportStatement() {
                 <option key={c.name} value={c.name}>{t('categoryNames')[c.name] || c.name}</option>
               ))}
             </select>
-          </div>
+          </div>}
           {r.raw_description && (
             <div className="text-muted import-raw" title={r.raw_description}>{r.raw_description}</div>
           )}
@@ -439,7 +543,7 @@ export default function ImportStatement() {
       <div className="total-row">
         <span>{t('selectedTotal')}</span>
         <span className="total-amount" style={{ fontFamily: 'var(--font-mono)' }}>
-          {selectedTotal.toFixed(2)} {rows[0]?.currency || displayCurrency}
+          {selectedTotal}
         </span>
       </div>
 
@@ -447,7 +551,7 @@ export default function ImportStatement() {
 
       <div className="review-actions">
         <button className="btn btn-ghost" onClick={() => navigate('/')}>{t('discard')}</button>
-        <button className="btn btn-primary" onClick={handleSave} disabled={saving || selectedRows.length === 0}>
+        <button className="btn btn-primary" onClick={handleSave} disabled={saving || loading || selectedRows.length === 0}>
           {saving ? t('saving') : t('saveTransactions').replace('{n}', selectedRows.length)}
         </button>
       </div>

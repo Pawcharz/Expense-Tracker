@@ -2,7 +2,7 @@ import { describe, it, expect, afterEach } from 'vitest';
 import { vi } from 'vitest';
 import {
   parseReceiptImage,
-  parseBankStatementImage,
+  parsePictureEntries,
   categorizeTransactions,
 } from '../../src/lib/gemini.js';
 import { installFakeGemini, sampleReceipt } from '../helpers/fakeGemini.js';
@@ -146,7 +146,7 @@ describe('Gemini errors reach the user as readable messages', () => {
   });
 });
 
-describe('parseBankStatementImage (shares slicing and Gemini code with receipts)', () => {
+describe('parsePictureEntries (shares slicing and Gemini code with receipts)', () => {
   const statement = {
     currency: 'PLN',
     transactions: [
@@ -157,7 +157,7 @@ describe('parseBankStatementImage (shares slicing and Gemini code with receipts)
 
   it('single screenshot -> one call, rows normalised', async () => {
     const g = installFakeGemini({ parse: () => statement });
-    const out = await parseBankStatementImage([chunk()], 'pl');
+    const out = await parsePictureEntries([chunk()], 'pl');
     expect(g.calls).toHaveLength(1);
     expect(g.calls[0].text).toMatch(/Today's date is \d{4}-\d{2}-\d{2}/);
     const [a, b] = out.transactions;
@@ -172,10 +172,31 @@ describe('parseBankStatementImage (shares slicing and Gemini code with receipts)
     expect(b.kind).toBe('normal');
   });
 
-  it('long screenshot -> OCR each slice, merge, parse', async () => {
+  it('long screenshot -> one call with every slice attached', async () => {
     const g = installFakeGemini({ parse: () => statement });
-    await parseBankStatementImage([chunk(0), chunk(1), chunk(2)]);
-    expect([g.count('ocr'), g.count('merge'), g.count('parse')]).toEqual([3, 1, 1]);
+    await parsePictureEntries([chunk(0), chunk(1), chunk(2)]);
+    expect([g.count('ocr'), g.count('merge'), g.count('parse')]).toEqual([0, 0, 1]);
+    expect(g.calls[0].images).toHaveLength(3);
+    expect(g.calls[0].text).toContain('3 images');
+  });
+
+  it('drops rows that cost nothing (cancelled rides)', async () => {
+    const free = { ...statement.transactions[0], amount: 0 };
+    installFakeGemini({ parse: () => ({ picture_type: 'list', transactions: [free, statement.transactions[0]] }) });
+    expect((await parsePictureEntries([chunk()])).transactions).toHaveLength(1);
+  });
+
+  it('a single receipt is read again with the receipt prompt and keeps its items', async () => {
+    const g = installFakeGemini({
+      parse: (c) => (c.text.includes('You are a receipt parser')
+        ? sampleReceipt()
+        : { ...statement, picture_type: 'single_receipt' }),
+    });
+    const { transactions } = await parsePictureEntries([chunk()]);
+    expect(g.calls).toHaveLength(2);
+    expect(transactions).toHaveLength(1);
+    expect(transactions[0]).toMatchObject({ merchant: 'Biedronka', amount: 12.47, date: '2026-12-10T18:42', currency: 'PLN' });
+    expect(transactions[0].items).toHaveLength(2);
   });
 });
 
